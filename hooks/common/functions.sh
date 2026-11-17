@@ -160,6 +160,63 @@ function run_custom_hook() { # {{{2
   exec "$custom_hook" "$@"
 } # 2}}}
 
+# The stashes are named gitflow-hooks-<name>@<worktree id>: refs/stash is shared by all the worktrees of a repository,
+# a worktree must only see its own stashes. The filter only stashes files without local changes (see has_local_changes),
+# so a stash only carries the version bump of the hook, which can be dropped without losing any work.
+
+# stash_message prints the message of the gitflow-hooks-<name> stash of the current worktree
+#
+# Usage: stash_message <name>
+function stash_message() { # {{{2
+  printf 'gitflow-hooks-%s@%s' "$1" "$(printf '%s' "$ROOT_DIR" | git hash-object --stdin | cut -c1-12)"
+} # 2}}}
+
+# find_stash prints the ref (e.g.: stash@{1}) of the gitflow-hooks-<name> stash of the current worktree, if any
+#
+# Usage: find_stash <name>
+function find_stash() { # {{{2
+  git stash list --format='%gd %s' | awk -v message="$(stash_message "$1")" '$NF == message { print $1; exit }'
+} # 2}}}
+
+# push_stash stashes the given files in the gitflow-hooks-<name> stash of the current worktree
+#
+# Usage: push_stash <name> <file>...
+function push_stash() { # {{{2
+  local name=$1
+  shift
+  git stash push --quiet --message "$(stash_message "$name")" -- "$@"
+} # 2}}}
+
+# pop_stash pops the gitflow-hooks-<name> stash of the current worktree, fails if there is none or it cannot be popped
+#
+# Usage: pop_stash <name>
+function pop_stash() { # {{{2
+  local ref
+  ref=$(find_stash "$1")
+  [[ -n $ref ]] || return 1
+  git stash pop --quiet "$ref"
+} # 2}}}
+
+# drop_stashes drops the gitflow-hooks-<name> stashes of the current worktree for the given names
+#
+# Usage: drop_stashes <name>...
+function drop_stashes() { # {{{2
+  local name ref
+  for name in "$@"; do
+    while ref=$(find_stash "$name") && [[ -n $ref ]]; do
+      verbose "Dropping the stash $ref ($(stash_message "$name"))"
+      git stash drop --quiet "$ref" || return
+    done
+  done
+} # 2}}}
+
+# has_local_changes tells if the given file has staged or unstaged changes
+#
+# Usage: has_local_changes <file>
+function has_local_changes() { # {{{2
+  [[ -n $(git status --porcelain -- "$1") ]]
+} # 2}}}
+
 # is_git_flow_next tells if the git flow in use is git-flow-next (and not git flow AVH)
 function is_git_flow_next() { # {{{2
   if [[ -z $GIT_FLOW_FLAVOR ]]; then
@@ -228,22 +285,22 @@ function pull_branch() { # {{{2
   local status local_sha remote_sha worktree
 
   [[ -z $branch ]] && return 0
-  [[ -z $origin ]] && verbose "No remote, not pulling $branch" && return 0
+  [[ -z $origin ]] && { verbose "No remote, not pulling $branch"; return 0; }
 
   git ls-remote --exit-code --heads "$origin" "$branch" &>/dev/null
   status=$?
-  (( status == 2 )) && verbose "Branch $branch does not exist on $origin, not pulling it" && return 0
-  (( status ))      && error "Failed to reach $origin" && return $status
+  (( status == 2 )) && { verbose "Branch $branch does not exist on $origin, not pulling it"; return 0; }
+  (( status ))      && { error "Failed to reach $origin"; return $status; }
 
   verbose "Pulling $branch from $origin"
   git fetch --quiet "$origin" "+refs/heads/$branch:refs/remotes/$origin/$branch"
-  status=$? ; (( status )) && error "Failed to fetch $branch from $origin" && return $status
+  status=$? ; (( status )) && { error "Failed to fetch $branch from $origin"; return $status; }
   remote_sha=$(git rev-parse --verify --quiet "refs/remotes/$origin/$branch")
   local_sha=$(git rev-parse --verify --quiet "refs/heads/$branch")
 
   if [[ -z $local_sha ]]; then
     git branch --quiet --track "$branch" "$origin/$branch"
-    status=$? ; (( status )) && error "Failed to create $branch from $origin/$branch" && return $status
+    status=$? ; (( status )) && { error "Failed to create $branch from $origin/$branch"; return $status; }
     verbose "Created $branch from $origin/$branch"
     return 0
   fi
@@ -263,7 +320,7 @@ function pull_branch() { # {{{2
   else
     git update-ref -m "pull: fast-forward from $origin/$branch" "refs/heads/$branch" "$remote_sha" "$local_sha"
   fi
-  status=$? ; (( status )) && error "Failed to fast-forward $branch to $origin/$branch" && return $status
+  status=$? ; (( status )) && { error "Failed to fast-forward $branch to $origin/$branch"; return $status; }
   verbose "Fast-forwarded $branch to $origin/$branch"
   return 0
 } # 2}}}
@@ -449,11 +506,11 @@ function create_pull_request() { #{{{2
   local body=$5
   local status repo_type repo
   repo_type=$(get_repo_type $origin)
-  status=$? ; (( status )) && error "Unsupported remote URL for $origin: $(git config remote.${origin}.url)" && return $status
+  status=$? ; (( status )) && { error "Unsupported remote URL for $origin: $(git config remote.${origin}.url)"; return $status; }
   verbose "Creating a Pull Request on a $repo_type repository"
   repo=$(get_repo $origin)
-  status=$? ; (( status )) && error "Failed to retrieve the repository name" && return $status
-  [[ -z $repo ]] && error "Failed to retrieve repository name (empty)" && return 1
+  status=$? ; (( status )) && { error "Failed to retrieve the repository name"; return $status; }
+  [[ -z $repo ]] && { error "Failed to retrieve repository name (empty)"; return 1; }
 
   verbose "Creating a Pull Request on repository $repo from $source to $destination"
   case $repo_type in
@@ -474,9 +531,10 @@ function create_pull_request() { #{{{2
       ;;
     bitbucket)
       if command -v bb &>/dev/null; then
-        local profile=$(bb profile which --output json | jq --raw-output --exit-status '.name')
-        status=$? ; (( status )) && error "Failed to find the current bitbucket profile" && return $status
-        [[ -z $profile ]] && error "Failed to find the current bitbucket profile, please add it to your .git/config" && return 1
+        local profile
+        profile=$(bb profile which --output json | jq --raw-output --exit-status '.name')
+        status=$? ; (( status )) && { error "Failed to find the current bitbucket profile"; return $status; }
+        [[ -z $profile ]] && { error "Failed to find the current bitbucket profile, please add it to your .git/config"; return 1; }
         bb ${profile:+--profile $profile} pr create \
           --title       "$title" \
           --description "$body" \
@@ -516,13 +574,14 @@ function create_pull_request() { #{{{2
 function get_pull_request_state() { # {{{2
   local origin=$1
   local branch=$2
-  local status
-  local repo_type=$(get_repo_type $origin)
+  local status repo_type
+  repo_type=$(get_repo_type $origin)
   status=$? ; (( status )) && return $status
   verbose "Getting Pull Request status on a $repo_type repository"
-  local repo=$(get_repo $origin)
-  status=$? ; (( status )) && error "Failed to retrieve the repository name" && return $status
-  [[ -z $repo ]] && error "Failed to retrieve repository name (empty)" && return 1
+  local repo
+  repo=$(get_repo $origin)
+  status=$? ; (( status )) && { error "Failed to retrieve the repository name"; return $status; }
+  [[ -z $repo ]] && { error "Failed to retrieve repository name (empty)"; return 1; }
   local state
 
   verbose "Getting Pull Request status on repository $repo from $origin on branch $branch"
@@ -534,9 +593,10 @@ function get_pull_request_state() { # {{{2
       ;;
     bitbucket)
       if command -v bb &>/dev/null; then
-        local profile=$(bb profile which --output json | jq --raw-output --exit-status '.name')
-        status=$? ; (( status )) && error "Failed to find the current bitbucket profile" && return $status
-        [[ -z $profile ]] && error "Failed to find the current bitbucket profile, please add it to your .git/config" && return 1
+        local profile
+        profile=$(bb profile which --output json | jq --raw-output --exit-status '.name')
+        status=$? ; (( status )) && { error "Failed to find the current bitbucket profile"; return $status; }
+        [[ -z $profile ]] && { error "Failed to find the current bitbucket profile, please add it to your .git/config"; return 1; }
         verbose "Using Bitbucket profile: $profile"
         state=$( \
           bb ${profile:+--profile $profile} pr list --repository "$repo" --state all --output json |\
