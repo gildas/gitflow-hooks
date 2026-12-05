@@ -739,7 +739,7 @@ function update_and_stage_package_json() { # {{{2
 
   # Use the shallowest package.json (e.g.: package.json, src/frontend/package.json)
   [[ -z $file ]] && file=$(list_repository_files package.json '*/package.json' | head -n 1)
-  [[ -n $file && $file != /* ]] && file="$ROOT_DIR/$file"
+  [[ -n $file ]] && ! is_absolute_path "$file" && file="$ROOT_DIR/$file"
 
   if [[ ! -f $file ]]; then
     trace "No package.json found, skipping"

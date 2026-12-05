@@ -15,7 +15,7 @@ function relative_path() { # {{{2
 function find_chart_dir() { # {{{2
   local folder=$(get_config gitflow.path.chart "$ROOT_DIR/chart")
 
-  [[ $folder != /* ]] && folder="$ROOT_DIR/$folder"
+  is_absolute_path "$folder" || folder="$ROOT_DIR/$folder"
   printf "%s" "${folder%/}"
 } # 2}}}
 
@@ -27,7 +27,7 @@ function find_version_file() { # {{{2
     # Use the shallowest Chart.yaml otherwise (e.g.: Chart.yaml, charts/myapp/Chart.yaml)
     [[ -f $file ]] || file=$(list_repository_files Chart.yaml '*/Chart.yaml' | head -n 1)
   fi
-  [[ -n $file && $file != /* ]] && file="$ROOT_DIR/$file"
+  [[ -n $file ]] && ! is_absolute_path "$file" && file="$ROOT_DIR/$file"
 
   [[ -f $file ]] || return $(error "Failed to find a Helm Chart (Chart.yaml) in $ROOT_DIR")
 
