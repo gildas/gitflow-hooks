@@ -621,6 +621,46 @@ function create_pull_request() { #{{{2
   return $status
 } # 2}}}
 
+# Stops the finish when the Pull Request of the branch is not merged, explaining what to do
+# The states are the ones of GitHub (OPEN, CLOSED, MERGED), Bitbucket (OPEN, DECLINED, SUPERSEDED, MERGED),
+# and GitLab (opened, closed, locked, merged)
+function check_pull_request_merged() { # {{{2
+  local state=$1
+  local branch=$2
+  local kind=$3     # feature, bugfix, release, hotfix
+  local name=$4     # the name given to git flow (e.g.: the version of a release)
+
+  [[ -z $state || ${state^^} == MERGED ]] && return 0
+  case ${state^^} in
+    OPEN|OPENED|LOCKED)
+      error "The Pull Request of $branch is not merged yet (Status: $state)"
+      {
+        echo ""
+        echo "Merge the Pull Request first, then run again: git flow $kind finish $name"
+        echo ""
+      } >&2
+      ;;
+    CLOSED|DECLINED|SUPERSEDED)
+      error "The Pull Request of $branch was closed without being merged (Status: $state)"
+      {
+        echo ""
+        echo "Finishing now would merge $branch without a merged Pull Request. Instead, either:"
+        echo "  - reopen the Pull Request (or create a new one), merge it, then run again:"
+        echo "      git flow $kind finish $name"
+        echo "  - or merge $branch without a Pull Request:"
+        echo "      git -c gitflow.use-pull-request=false flow $kind finish $name"
+        echo "  - or drop $branch, if its work is not needed anymore:"
+        echo "      git flow $kind delete $name"
+        echo ""
+      } >&2
+      ;;
+    *)
+      error "The Pull Request of $branch is not merged (Status: $state)"
+      ;;
+  esac
+  return 1
+} # 2}}}
+
 function get_pull_request_state() { # {{{2
   local origin=$1
   local branch=$2
