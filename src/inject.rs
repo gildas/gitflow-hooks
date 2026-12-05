@@ -592,15 +592,18 @@ impl Injector {
         // In a repository without any branch (e.g.: git init, then git fetch), the main branch is checked out from origin,
         // otherwise git flow would create a new initial commit, unrelated to the history of origin
         let mut unborn = self.git_get(repo, &["branch", "--list"])?.is_empty();
+        // The start points are full refs, as short names can be ambiguous (e.g.: a tag named like the branch,
+        // or a local branch named origin/main), and git refuses ambiguous names
         for branch in ordered {
             let name = &branch.name;
+            let remote_ref = format!("refs/remotes/origin/{name}");
             match &branch.source {
                 Source::Local | Source::GitFlow => {}
                 Source::Remote if unborn => {
                     verbose!("Checking out the branch {name} from origin/{name}");
                     self.git_run(
                         repo,
-                        &["checkout", "--quiet", "--track", &format!("origin/{name}")],
+                        &["checkout", "--quiet", "-b", name, "--track", &remote_ref],
                     )?;
                     unborn = false;
                 }
@@ -608,20 +611,23 @@ impl Injector {
                     verbose!("Creating the local branch {name}, tracking origin/{name}");
                     self.git_run(
                         repo,
-                        &[
-                            "branch",
-                            "--quiet",
-                            "--track",
-                            "--",
-                            name,
-                            &format!("origin/{name}"),
-                        ],
+                        &["branch", "--quiet", "--track", "--", name, &remote_ref],
                     )?;
                 }
                 Source::Create(from) => {
                     verbose!("Creating the branch {name} from {from}");
                     // -- so a branch name cannot be taken for an option (e.g.: -D would delete the branch)
-                    self.git_run(repo, &["branch", "--quiet", "--no-track", "--", name, from])?;
+                    self.git_run(
+                        repo,
+                        &[
+                            "branch",
+                            "--quiet",
+                            "--no-track",
+                            "--",
+                            name,
+                            &format!("refs/heads/{from}"),
+                        ],
+                    )?;
                 }
             }
         }
@@ -1551,5 +1557,46 @@ mod tests {
             Err(Failure::Fatal(_))
         ));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn prepares_branches_with_ambiguous_names() {
+        let origin = temp_repo("ambiguous-origin", &["dev", "production"]);
+        let dir = temp_hooks("ambiguous-clone");
+        git(
+            &dir,
+            &["clone", "-q", "-b", "dev", &origin.to_string_lossy(), "."],
+        );
+        // A tag named like the develop branch, on another commit, and a local branch named like the remote one
+        git(&dir, &["commit", "-q", "--allow-empty", "-m", "tagged"]);
+        git(&dir, &["tag", "dev"]);
+        git(&dir, &["reset", "-q", "--hard", "origin/dev"]);
+        git(&dir, &["branch", "origin/production", "refs/heads/dev"]);
+        let main = Branch {
+            name: "production".into(),
+            source: Source::Remote,
+        };
+        let develop = Branch {
+            name: "dev".into(),
+            source: Source::Local,
+        };
+        injector().prepare_branches(&dir, &main, &develop).unwrap();
+        assert_eq!(
+            rev(&dir, "refs/heads/production"),
+            rev(&origin, "refs/heads/production")
+        );
+        let upstream = injector()
+            .git_get(&dir, &["config", "--get", "branch.production.merge"])
+            .unwrap();
+        assert_eq!(upstream, "refs/heads/production");
+        // Creating a branch from dev uses the branch, not the tag
+        let main = Branch {
+            name: "trunk".into(),
+            source: Source::Create("dev".into()),
+        };
+        injector().prepare_branches(&dir, &main, &develop).unwrap();
+        assert_eq!(rev(&dir, "refs/heads/trunk"), rev(&dir, "refs/heads/dev"));
+        fs::remove_dir_all(&dir).unwrap();
+        fs::remove_dir_all(&origin).unwrap();
     }
 }
