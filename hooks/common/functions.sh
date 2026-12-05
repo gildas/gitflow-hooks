@@ -380,6 +380,16 @@ function update_chart_appversion() { # {{{2
   return 0
 } # 2}}}
 
+# bumps_chart tells if the hooks bump the Helm Chart (version and appVersion) besides the version file
+#
+# They do not when gitflow.bump-chart is false, when there is no chart,
+# or when the chart is the version file (e.g.: a Helm repository), the language bumps it like any version file
+#
+# Usage: bumps_chart <chart file> <version file>
+function bumps_chart() { # {{{2
+  get_config_bool gitflow.bump-chart true && [[ -f $1 && ! $1 -ef $2 ]]
+} # 2}}}
+
 function update_dockerfile_version() { # {{{2
   local file=$1
   local version=$2
