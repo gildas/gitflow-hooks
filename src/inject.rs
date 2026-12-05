@@ -1,19 +1,47 @@
 //! Injection of the git flow hooks in a repository
 
+use std::fmt;
 use std::fs;
+use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use include_dir::{Dir, include_dir};
 
+use crate::branches::{self, Answer, Branch, Repository, Request, Source};
 use crate::output::{verbose, warning};
+
+/// Why the hooks could not be injected in a repository
+#[derive(Debug)]
+pub enum Failure {
+    /// Stop processing the repositories
+    Fatal(String),
+    /// Skip the repository and process the next ones (e.g.: the branches cannot be chosen without asking)
+    Skipped(String),
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Failure::Fatal(message) | Failure::Skipped(message) => f.write_str(message),
+        }
+    }
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Failure {
+        Failure::Fatal(message)
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(message: &str) -> Failure {
+        Failure::Fatal(message.to_string())
+    }
+}
 
 /// The hooks shipped with hook-it, embedded at compile time
 static HOOKS: Dir = include_dir!("$CARGO_MANIFEST_DIR/hooks");
-
-/// Well-known main and develop branches, used when the configured ones do not exist in the repository
-const MAIN_BRANCHES: [&str; 4] = ["main", "master", "production", "prod"];
-const DEVELOP_BRANCHES: [&str; 4] = ["develop", "dev", "development", "devel"];
 
 /// The folders searched for the language when none are given
 const DEFAULT_SOURCES: [&str; 4] = [".", "src", "backend", "src/backend"];
@@ -76,16 +104,18 @@ pub struct Injector {
     /// The develop branch name to use when initializing git flow
     pub develop_branch: Option<String>,
     pub noop: bool,
+    /// Never ask questions, the repositories needing an answer are skipped
+    pub assume_yes: bool,
 }
 
 impl Injector {
-    pub fn inject(&self, repo: &Path) -> Result<(), String> {
+    pub fn inject(&self, repo: &Path) -> Result<(), Failure> {
         // 0/ validation
         if !repo.is_dir() {
-            return Err(format!("Folder {} does not exist", repo.display()));
+            return Err(format!("Folder {} does not exist", repo.display()).into());
         }
         if !repo.join(".git").is_dir() {
-            return Err(format!("Folder {} is not a git repository", repo.display()));
+            return Err(format!("Folder {} is not a git repository", repo.display()).into());
         }
         // Use an absolute path, so the hooks path stored in the git config does not depend on the current folder
         let repo = &repo
@@ -102,31 +132,23 @@ impl Injector {
             verbose!("Initializing git flow in repository {}", repo.display());
             // git-flow-next ignores the git flow AVH branch names when they are not in the repository config
             // (e.g.: gitflow.branch.develop=dev in ~/.gitconfig), and would create main and develop instead
-            let (master, develop) = self.resolve_branches(repo)?;
-            verbose!("Main branch: \"{master}\", develop branch: \"{develop}\"");
+            let (main, develop) = self.resolve_branches(repo)?;
             // git flow silently falls back to, or creates, other branches than the requested ones
-            self.prepare_branches(repo, &master, &develop)?;
+            self.prepare_branches(repo, &main, &develop)?;
+            let (master, develop) = (main.name, develop.name);
             let mut args: Vec<String> = Vec::new();
             match flavor {
                 Flavor::Next => {
                     args.extend(["flow", "init", "-fd", "--tag", "v"].map(String::from));
-                    if !master.is_empty() {
-                        args.extend(["--main".into(), master.clone()]);
-                    }
-                    if !develop.is_empty() {
-                        args.extend(["--develop".into(), develop.clone()]);
-                    }
+                    args.extend(["--main".into(), master.clone()]);
+                    args.extend(["--develop".into(), develop.clone()]);
                 }
                 Flavor::Avh => {
                     // git flow AVH has no flags for the branch names, it reads them from the git config.
                     // They are given as temporary overrides (git -c), so a failed initialization does not leave
                     // a gitflow.branch.master behind that would make the repository look initialized
-                    if !master.is_empty() {
-                        args.extend(["-c".into(), format!("gitflow.branch.master={master}")]);
-                    }
-                    if !develop.is_empty() {
-                        args.extend(["-c".into(), format!("gitflow.branch.develop={develop}")]);
-                    }
+                    args.extend(["-c".into(), format!("gitflow.branch.master={master}")]);
+                    args.extend(["-c".into(), format!("gitflow.branch.develop={develop}")]);
                     args.extend(["flow", "init", "-fd", "--tag", "v"].map(String::from));
                 }
             }
@@ -145,12 +167,12 @@ impl Injector {
                 }
                 // git flow may pick other branches than the requested ones (e.g.: AVH falls back to an existing main)
                 let (current_master, current_develop) = self.current_branches(repo, flavor)?;
-                let differs = |wanted: &str, current: &str| !wanted.is_empty() && wanted != current;
-                if differs(&master, &current_master) || differs(&develop, &current_develop) {
+                if master != current_master || develop != current_develop {
                     return Err(format!(
-                        "git flow was initialized in {} with main branch \"{current_master}\" and develop branch \"{current_develop}\" instead of the requested ones. To change them, run: git flow init -f",
+                        "git flow was initialized in {} with main branch \"{current_master}\" and develop branch \"{current_develop}\" instead of \"{master}\" and \"{develop}\". To change them, run: git flow init -f",
                         repo.display()
-                    ));
+                    )
+                    .into());
                 }
             }
         }
@@ -442,135 +464,140 @@ impl Injector {
         Ok((master, develop))
     }
 
-    /// Finds the main and develop branches to initialize git flow with, an empty name lets git flow use its default:
-    /// the command line, else the configured branch (gitflow.branch.master/develop at any level) if it exists,
-    /// else the first well-known branch that exists (e.g.: production and develop), else the configured branch.
-    /// A branch exists when it is local or on origin, so a fresh clone with only the main branch still finds develop
-    fn resolve_branches(&self, repo: &Path) -> Result<(String, String), String> {
-        let master = match &self.main_branch {
-            Some(branch) => branch.clone(),
-            None => self.detect_branch(repo, "gitflow.branch.master", &MAIN_BRANCHES, "")?,
-        };
-        let develop = match &self.develop_branch {
-            Some(branch) => branch.clone(),
-            None => {
-                self.detect_branch(repo, "gitflow.branch.develop", &DEVELOP_BRANCHES, &master)?
-            }
-        };
-        Ok((master, develop))
+    /// Finds the main and develop branches to initialize git flow with (see branches::choose)
+    /// The user is asked when the branches cannot be told apart
+    fn resolve_branches(&self, repo: &Path) -> Result<(Branch, Branch), Failure> {
+        let local = self.branch_names(repo, "refs/heads/")?;
+        let remote = self.branch_names(repo, "refs/remotes/origin/")?;
+        let configured_main = self.git_get(repo, &["config", "--get", "gitflow.branch.master"])?;
+        let configured_develop =
+            self.git_get(repo, &["config", "--get", "gitflow.branch.develop"])?;
+        verbose!(
+            "Local branches: {}, branches on origin: {}",
+            list_or_none(&local),
+            list_or_none(&remote)
+        );
+        branches::choose(
+            &Repository {
+                local: &local,
+                remote: &remote,
+                configured_main: &configured_main,
+                configured_develop: &configured_develop,
+            },
+            &Request {
+                main: self.main_branch.as_deref(),
+                develop: self.develop_branch.as_deref(),
+            },
+            |branches, create| self.ask_branches(repo, branches, create),
+        )
     }
 
-    /// Finds the configured branch if it exists, else the first known branch that exists (except the excluded one),
-    /// else the configured branch (may be empty)
-    fn detect_branch(
+    /// The branches under the given prefix (e.g.: refs/heads/), without it
+    fn branch_names(&self, repo: &Path, prefix: &str) -> Result<Vec<String>, String> {
+        let output = self.git_get(repo, &["for-each-ref", "--format=%(refname)", prefix])?;
+        Ok(output
+            .lines()
+            .filter_map(|line| line.strip_prefix(prefix))
+            .filter(|name| *name != "HEAD")
+            .map(String::from)
+            .collect())
+    }
+
+    /// Asks the user which branches are the main and develop branches
+    /// The repository is skipped when nobody can answer (no terminal, or --yes), giving up stops hook-it
+    fn ask_branches(
         &self,
         repo: &Path,
-        key: &str,
-        known: &[&str],
-        excluded: &str,
-    ) -> Result<String, String> {
-        let configured = self.git_get(repo, &["config", "--get", key])?;
-        let candidates = std::iter::once(configured.as_str())
-            .chain(known.iter().copied())
-            .filter(|branch| !branch.is_empty() && *branch != excluded);
-        for branch in candidates {
-            if self.branch_exists(repo, branch)? {
-                if branch != configured {
-                    verbose!(
-                        "Using the existing branch \"{branch}\" instead of \"{configured}\" from {key}"
-                    );
-                }
-                return Ok(branch.to_string());
-            }
+        branches: &[String],
+        create: Option<&str>,
+    ) -> Result<Answer, Failure> {
+        if self.assume_yes || !std::io::stdin().is_terminal() {
+            return Err(Failure::Skipped(format!(
+                "Cannot tell the main and develop branches of {} apart ({}), run hook-it again in a terminal, or with --main and --develop",
+                repo.display(),
+                branches.join(", ")
+            )));
         }
-        Ok(configured)
+        let gave_up = || {
+            Failure::Fatal(format!(
+                "No branches were chosen for {}, giving up",
+                repo.display()
+            ))
+        };
+        eprintln!(
+            "Cannot tell the main and develop branches of {} apart, its branches are:",
+            repo.display()
+        );
+        for (index, branch) in branches.iter().enumerate() {
+            eprintln!("  {}) {branch}", index + 1);
+        }
+        let main = prompt_branch(
+            "Which one is the main (production) branch?",
+            branches,
+            None,
+            None,
+        )?
+        .ok_or_else(gave_up)?;
+        let Some(create) = create else {
+            return Ok((main, None));
+        };
+        match prompt_branch(
+            "Which one is the develop branch?",
+            branches,
+            Some(&main),
+            Some(&format!("c to create {create} from {main}")),
+        )? {
+            Some(develop) if develop.is_empty() => Ok((main, None)),
+            Some(develop) => Ok((main, Some(develop))),
+            None => Err(gave_up()),
+        }
     }
 
-    /// Makes sure git flow uses the requested branches, as it silently falls back to other ones:
+    /// Makes sure the chosen branches exist locally, as git flow silently falls back to, or creates, other ones:
     /// git flow AVH picks an existing branch (e.g.: --main production picks main when production does not exist),
     /// git-flow-next creates the missing main branch from HEAD (a typo would create a new production branch)
-    /// Branches that only exist on origin are created locally, tracking origin, so git flow does not create new ones.
-    /// The main branch must exist (locally or on origin) when a branch is given on the command line,
-    /// the develop branch is then created from it when missing
-    fn prepare_branches(&self, repo: &Path, master: &str, develop: &str) -> Result<(), String> {
-        // In a repository without any branch, git flow creates the requested branches itself
-        if self.git_get(repo, &["branch", "--list"])?.is_empty() {
-            return Ok(());
-        }
-        let requested = self.main_branch.is_some() || self.develop_branch.is_some();
-        if master.is_empty() || !self.track_branch(repo, master)? {
-            if !requested {
-                // Nothing requested, nothing found: let git flow pick its own branches, as before
-                return Ok(());
+    /// Branches that only exist on origin are created locally, tracking origin, missing branches are created from the other one
+    fn prepare_branches(&self, repo: &Path, main: &Branch, develop: &Branch) -> Result<(), String> {
+        // A branch created from the other one comes after it
+        let ordered = match main.source {
+            Source::Create(_) => [develop, main],
+            _ => [main, develop],
+        };
+        // In a repository without any branch (e.g.: git init, then git fetch), the main branch is checked out from origin,
+        // otherwise git flow would create a new initial commit, unrelated to the history of origin
+        let mut unborn = self.git_get(repo, &["branch", "--list"])?.is_empty();
+        for branch in ordered {
+            let name = &branch.name;
+            match &branch.source {
+                Source::Local | Source::GitFlow => {}
+                Source::Remote if unborn => {
+                    verbose!("Checking out the branch {name} from origin/{name}");
+                    self.git_run(
+                        repo,
+                        &["checkout", "--quiet", "--track", &format!("origin/{name}")],
+                    )?;
+                    unborn = false;
+                }
+                Source::Remote => {
+                    verbose!("Creating the local branch {name}, tracking origin/{name}");
+                    self.git_run(
+                        repo,
+                        &[
+                            "branch",
+                            "--quiet",
+                            "--track",
+                            name,
+                            &format!("origin/{name}"),
+                        ],
+                    )?;
+                }
+                Source::Create(from) => {
+                    verbose!("Creating the branch {name} from {from}");
+                    self.git_run(repo, &["branch", "--quiet", "--no-track", name, from])?;
+                }
             }
-            let master = if master.is_empty() { "master" } else { master };
-            return Err(format!(
-                "The main branch \"{master}\" does not exist in {}, create it first",
-                repo.display()
-            ));
-        }
-        if !develop.is_empty() && !self.track_branch(repo, develop)? && requested {
-            verbose!("Creating the develop branch {develop} from {master}");
-            self.git_run(repo, &["branch", "--no-track", develop, master])?;
         }
         Ok(())
-    }
-
-    /// Makes sure the branch exists locally, creating it from origin when only there
-    /// Tells if the branch exists (locally or on origin)
-    fn track_branch(&self, repo: &Path, branch: &str) -> Result<bool, String> {
-        if self.local_branch_exists(repo, branch)? {
-            return Ok(true);
-        }
-        if !self.remote_branch_exists(repo, branch)? {
-            return Ok(false);
-        }
-        verbose!("Creating the branch {branch} from origin/{branch}");
-        self.git_run(
-            repo,
-            &["branch", "--track", branch, &format!("origin/{branch}")],
-        )?;
-        Ok(true)
-    }
-
-    /// Tells if the branch exists locally or on origin
-    fn branch_exists(&self, repo: &Path, branch: &str) -> Result<bool, String> {
-        Ok(self.local_branch_exists(repo, branch)? || self.remote_branch_exists(repo, branch)?)
-    }
-
-    fn local_branch_exists(&self, repo: &Path, branch: &str) -> Result<bool, String> {
-        self.git_ok(
-            repo,
-            &[
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                &format!("refs/heads/{branch}"),
-            ],
-        )
-    }
-
-    fn remote_branch_exists(&self, repo: &Path, branch: &str) -> Result<bool, String> {
-        self.git_ok(
-            repo,
-            &[
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                &format!("refs/remotes/origin/{branch}"),
-            ],
-        )
-    }
-
-    /// Runs git and tells if it succeeded, even in noop mode, so only use it for read-only commands
-    fn git_ok(&self, repo: &Path, args: &[&str]) -> Result<bool, String> {
-        Command::new(&self.git)
-            .arg("-C")
-            .arg(repo)
-            .args(args)
-            .output()
-            .map(|output| output.status.success())
-            .map_err(|err| format!("Failed to run {}: {err}", self.git))
     }
 
     /// Tells if git flow is initialized, git flow AVH sets gitflow.branch.master, git-flow-next sets gitflow.initialized
@@ -865,6 +892,62 @@ const GIT_HOOKS: [&str; 27] = [
     "post-index-change",
 ];
 
+/// The branches, separated by commas, or "none"
+fn list_or_none(branches: &[String]) -> String {
+    if branches.is_empty() {
+        "none".into()
+    } else {
+        branches.join(", ")
+    }
+}
+
+/// Asks for a branch by its number until the answer is valid
+/// Returns None when the user gives up (q, or end of input), an empty name for the extra choice (c)
+fn prompt_branch(
+    question: &str,
+    branches: &[String],
+    excluded: Option<&str>,
+    extra: Option<&str>,
+) -> Result<Option<String>, String> {
+    let stdin = std::io::stdin();
+    loop {
+        let extra_text = extra.map(|extra| format!(", {extra}")).unwrap_or_default();
+        eprint!(
+            "{question} [1-{}{extra_text}, q to give up]: ",
+            branches.len()
+        );
+        std::io::stderr()
+            .flush()
+            .map_err(|err| format!("Failed to write the question: {err}"))?;
+        let mut answer = String::new();
+        let read = stdin
+            .lock()
+            .read_line(&mut answer)
+            .map_err(|err| format!("Failed to read the answer: {err}"))?;
+        let answer = answer.trim();
+        if read == 0 || answer.eq_ignore_ascii_case("q") {
+            return Ok(None);
+        }
+        if extra.is_some() && answer.eq_ignore_ascii_case("c") {
+            return Ok(Some(String::new()));
+        }
+        match answer.parse::<usize>() {
+            Ok(number) if (1..=branches.len()).contains(&number) => {
+                let branch = &branches[number - 1];
+                if Some(branch.as_str()) == excluded {
+                    eprintln!("{branch} is already the main branch");
+                    continue;
+                }
+                return Ok(Some(branch.clone()));
+            }
+            _ => eprintln!(
+                "Please answer with a number between 1 and {}",
+                branches.len()
+            ),
+        }
+    }
+}
+
 /// Tells if the setting can be imported from a committed .gitflow file: only the branch configuration of git-flow-next
 /// The other settings (e.g.: gitflow.path.pre-commit, gitflow.allow-master-commit) would let any repository run its own scripts
 /// on commit or turn the checks off, without the developer opting in
@@ -988,6 +1071,7 @@ mod tests {
             main_branch: None,
             develop_branch: None,
             noop: false,
+            assume_yes: false,
         }
     }
 
@@ -1269,60 +1353,121 @@ mod tests {
         dir
     }
 
+    fn local_branch_exists(dir: &Path, branch: &str) -> bool {
+        Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{branch}"),
+            ])
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    fn rev(dir: &Path, reference: &str) -> String {
+        injector()
+            .git_get(dir, &["rev-parse", "--verify", reference])
+            .unwrap()
+    }
+
+    fn resolved(branches: &(Branch, Branch)) -> (&str, &str) {
+        (branches.0.name.as_str(), branches.1.name.as_str())
+    }
+
     #[test]
-    fn prefers_the_configured_branches() {
-        let dir = temp_repo("configured-branches", &["master", "dev", "main", "develop"]);
+    fn reads_the_branches_of_the_repository() {
+        let dir = temp_repo("read-branches", &["production", "dev", "main", "develop"]);
         let branches = injector().resolve_branches(&dir).unwrap();
-        assert_eq!(branches, ("master".into(), "dev".into()));
+        assert_eq!(resolved(&branches), ("main", "dev"));
         fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn detects_the_existing_branches() {
-        let dir = temp_repo("existing-branches", &["production", "develop"]);
-        let branches = injector().resolve_branches(&dir).unwrap();
-        assert_eq!(branches, ("production".into(), "develop".into()));
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn detects_and_tracks_the_branches_on_origin() {
+    fn tracks_the_develop_branch_of_origin() {
         let origin = temp_repo("origin-branches", &["production", "develop"]);
         let dir = temp_hooks("origin-clone");
         git(&dir, &["clone", "-q", &origin.to_string_lossy(), "."]);
         git(&dir, &["config", "gitflow.branch.master", "master"]);
         git(&dir, &["config", "gitflow.branch.develop", "dev"]);
         let injector = injector();
-        let (master, develop) = injector.resolve_branches(&dir).unwrap();
+        let (main, develop) = injector.resolve_branches(&dir).unwrap();
         assert_eq!(
-            (master.as_str(), develop.as_str()),
+            (main.name.as_str(), develop.name.as_str()),
             ("production", "develop")
         );
-        injector.prepare_branches(&dir, &master, &develop).unwrap();
-        assert!(injector.local_branch_exists(&dir, "develop").unwrap());
-        assert!(!injector.local_branch_exists(&dir, "dev").unwrap());
+        injector.prepare_branches(&dir, &main, &develop).unwrap();
+        assert_eq!(
+            rev(&dir, "refs/heads/develop"),
+            rev(&origin, "refs/heads/develop")
+        );
+        assert!(!local_branch_exists(&dir, "dev"));
         fs::remove_dir_all(&dir).unwrap();
         fs::remove_dir_all(&origin).unwrap();
     }
 
     #[test]
-    fn falls_back_to_the_configured_branches() {
-        let dir = temp_repo("fallback-branches", &["foo"]);
-        let branches = injector().resolve_branches(&dir).unwrap();
-        assert_eq!(branches, ("master".into(), "dev".into()));
+    fn checks_out_origin_in_a_repository_without_branches() {
+        let origin = temp_repo("unborn-origin", &["main", "develop"]);
+        let dir = temp_hooks("unborn-clone");
+        git(&dir, &["init", "-q", "-b", "main"]);
+        git(
+            &dir,
+            &["remote", "add", "origin", &origin.to_string_lossy()],
+        );
+        git(&dir, &["fetch", "-q", "origin"]);
+        git(&dir, &["config", "gitflow.branch.master", "master"]);
+        git(&dir, &["config", "gitflow.branch.develop", "dev"]);
+        let injector = injector();
+        let (main, develop) = injector.resolve_branches(&dir).unwrap();
+        assert_eq!(
+            (main.name.as_str(), develop.name.as_str()),
+            ("main", "develop")
+        );
+        injector.prepare_branches(&dir, &main, &develop).unwrap();
+        // The local branches are the ones of origin, not new ones
+        assert_eq!(
+            rev(&dir, "refs/heads/main"),
+            rev(&origin, "refs/heads/main")
+        );
+        assert_eq!(
+            rev(&dir, "refs/heads/develop"),
+            rev(&origin, "refs/heads/develop")
+        );
+        assert_eq!(rev(&dir, "HEAD"), rev(&origin, "refs/heads/main"));
+        fs::remove_dir_all(&dir).unwrap();
+        fs::remove_dir_all(&origin).unwrap();
+    }
+
+    #[test]
+    fn creates_the_missing_main_branch_from_develop() {
+        let dir = temp_repo("missing-main", &["dev"]);
+        let injector = injector();
+        let (main, develop) = injector.resolve_branches(&dir).unwrap();
+        assert_eq!(
+            (main.name.as_str(), develop.name.as_str()),
+            ("master", "dev")
+        );
+        injector.prepare_branches(&dir, &main, &develop).unwrap();
+        assert_eq!(rev(&dir, "refs/heads/master"), rev(&dir, "refs/heads/dev"));
         fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn command_line_branches_win() {
-        let dir = temp_repo("requested-branches", &["production", "develop"]);
+    fn skips_the_repository_when_nobody_can_answer() {
+        let dir = temp_repo("cannot-ask", &["bar", "foo"]);
         let injector = Injector {
-            main_branch: Some("main".into()),
-            develop_branch: Some("next".into()),
+            assume_yes: true,
             ..injector()
         };
-        let branches = injector.resolve_branches(&dir).unwrap();
-        assert_eq!(branches, ("main".into(), "next".into()));
+        assert!(matches!(
+            injector.resolve_branches(&dir),
+            Err(Failure::Skipped(_))
+        ));
         fs::remove_dir_all(&dir).unwrap();
     }
 }

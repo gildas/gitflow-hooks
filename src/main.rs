@@ -1,3 +1,4 @@
+mod branches;
 mod inject;
 mod output;
 
@@ -8,7 +9,7 @@ use clap::{ArgAction, Parser};
 use regex::Regex;
 use walkdir::WalkDir;
 
-use inject::Injector;
+use inject::{Failure, Injector};
 use output::{error, trace, warning};
 
 /// Installs the git flow (AVH edition) hooks in git repositories
@@ -27,11 +28,11 @@ struct Cli {
     #[arg(long = "no-pull-request", visible_alias = "no-pr")]
     no_pull_request: bool,
 
-    /// Main (production) branch to use when initializing git flow [default: gitflow.branch.master from the git config if it exists, else an existing main, master, production, or prod branch]
+    /// Main (production) branch to use when initializing git flow [default: the first existing branch of gitflow.branch.master, master, main, production, locally then on origin]
     #[arg(long = "main", visible_alias = "master", value_name = "BRANCH", value_parser = parse_branch)]
     main_branch: Option<String>,
 
-    /// Develop branch to use when initializing git flow [default: gitflow.branch.develop from the git config if it exists, else an existing develop, dev, development, or devel branch]
+    /// Develop branch to use when initializing git flow [default: the first existing branch of gitflow.branch.develop, dev, develop, locally then on origin]
     #[arg(long = "develop", visible_alias = "dev", value_name = "BRANCH", value_parser = parse_branch)]
     develop_branch: Option<String>,
 
@@ -59,9 +60,9 @@ struct Cli {
     #[arg(short, long, action = ArgAction::Count)]
     verbose: u8,
 
-    /// Assume yes to all questions (there are no questions, kept for compatibility)
+    /// Do not ask any question: the repositories whose branches cannot be told apart are skipped
     #[arg(short = 'y', long = "yes", aliases = ["assumeyes", "assume-yes", "assume_yes"], hide = true)]
-    _yes: bool,
+    yes: bool,
 
     /// Force operations (does nothing, kept for compatibility)
     #[arg(long, hide = true)]
@@ -159,18 +160,30 @@ fn main() -> ExitCode {
         main_branch: cli.main_branch,
         develop_branch: cli.develop_branch,
         noop: cli.noop,
+        assume_yes: cli.yes,
     };
 
     let repositories = match cli.recursive {
         true => find_repositories(&cli.repositories, &cli.exclude),
         false => cli.repositories,
     };
+    let mut skipped = false;
     for repository in &repositories {
         output::title(&format!("Processing Folder: {}", repository.display()));
-        if let Err(err) = injector.inject(repository) {
-            error!("{err}");
-            return ExitCode::FAILURE;
+        match injector.inject(repository) {
+            Ok(()) => {}
+            Err(Failure::Skipped(err)) => {
+                error!("{err}, skipping it");
+                skipped = true;
+            }
+            Err(Failure::Fatal(err)) => {
+                error!("{err}");
+                return ExitCode::FAILURE;
+            }
         }
     }
-    ExitCode::SUCCESS
+    match skipped {
+        true => ExitCode::FAILURE,
+        false => ExitCode::SUCCESS,
+    }
 }

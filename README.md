@@ -87,11 +87,16 @@ hook-it /path/to/repo
 
 Use `-v` to display more information and `--noop` (or `--dry-run`) to see what would be done without modifying anything. Check all the options with `hook-it --help`.
 
-`hook-it` checks that the repository is valid and has git-flow already; if not, it tries to initialize git-flow in the repository. With git-flow-next, it uses the branch names from `gitflow.branch.master` and `gitflow.branch.develop` if they are set anywhere in your git config (e.g., `git config --global gitflow.branch.develop dev`), instead of git-flow-next's defaults (`main` and `develop`).
+`hook-it` checks that the repository is valid and has git-flow already; if not, it tries to initialize git-flow in the repository, choosing the main and develop branches from the ones the repository already has:
 
-When the configured branches do not exist in the repository, `hook-it` uses the existing ones instead of creating new branches: the first of `main`, `master`, `production`, `prod` for the main branch, and the first of `develop`, `dev`, `development`, `devel` for the develop branch. Branches on `origin` count too: if your clone only has `production` but `origin` also has `develop`, `hook-it` creates a local `develop` tracking `origin/develop`. When none of them exist, the configured branches (or git flow's defaults) are used.
+- the main branch is the first that exists of `gitflow.branch.master` (from your git config, if set), `master`, `main`, `production`;
+- the develop branch is the first that exists of `gitflow.branch.develop` (if set), `dev`, `develop`.
 
-If the repository has more than one of these branches (e.g., both `master` and `production`) and none of them is the configured one, `hook-it` picks the one that comes first in the lists above (`master` here), whether it is local or on `origin`. If that is not the branch you want, choose it on the command line with `--main` and `--develop`.
+The local branches come first, then the ones on `origin`: a branch that only exists on `origin` gets a local branch tracking it (e.g., a clone with only `production` gets a local `develop` tracking `origin/develop`). A missing branch is created from the other one, named after `gitflow.branch.master` or `gitflow.branch.develop`, or `main` and `develop` when they are not set. For example, with `git config --global gitflow.branch.develop dev`, a repository with only `production` gets a new `dev` branch.
+
+When none of the local branches is a main or develop branch, a lone branch (e.g., `foo`) is used as the main branch. With more branches, `hook-it` lists them and asks which one is the main branch and which one is the develop branch (or to create it); answer `q` to give up and stop `hook-it`. When it cannot ask (no terminal, e.g., in a script), it skips the repository with an error, processes the other ones, and exits with a failure. If the repository has no branch at all (e.g., after `git init` and `git fetch`), the main branch is checked out from `origin`, otherwise git-flow creates the branches.
+
+Run `hook-it --verbose` to see the branches that were found, which ones were chosen, and why.
 
 You can also choose the branches on the command line, which takes precedence over the git config:
 
