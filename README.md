@@ -1,6 +1,6 @@
 # Git Flow hooks
 
-This repository contains git hooks for git flow to help deploy releases and hotfixes in my Go, Rust, Node.js, and Salesforce repositories.
+This repository contains git hooks for git flow to help deploy releases and hotfixes in my Go, Rust, Node.js, Salesforce, and Helm repositories.
 
 Here are some sample repositories for [GitHub](https://github.com), [BitBucket](https://bitbucket.org), and [GitLab](https://gitlab.com):
 
@@ -110,7 +110,9 @@ These flags are only used when `hook-it` initializes git-flow. If the repository
 
 It also checks that your installed git-flow is git-flow-next or the AVH edition, and stops if it is not the case.
 
-By default, `hook-it` looks for the kind of language used in the repository (Go, Rust, Salesforce, or Node.js) and copies the appropriate hooks. It searches in the root of the repository, then in the `src/`, `backend/`, and `src/backend/` folders.
+By default, `hook-it` looks for the kind of language used in the repository (Go, Rust, Salesforce, Node.js, or Helm) and copies the appropriate hooks. It searches in the root of the repository, then in the `src/`, `backend/`, and `src/backend/` folders.
+
+A repository is a Helm repository (e.g., an umbrella chart) when it has a `Chart.yaml`, a `chart/Chart.yaml`, or a `charts/*/Chart.yaml` and none of the other languages is found in any of the searched folders, as applications often carry their own chart.
 
 You can also tell `hook-it` where to look for the code with (it can be repeated):
 
@@ -132,7 +134,7 @@ By default, the hooks will prevent you from:
 
 - committing anything to the master branch
 - committing anything that has unresolved merge conflicts
-- committing code that is not linted ([Go](https://go.dev) with [golangci-lint](https://golangci-lint.run) and [staticcheck](https://staticcheck.io), [Node.js](https://nodejs.org) and [Salesforce](https://developer.salesforce.com) LWC/Aura with the project's [ESLint](https://eslint.org), [Rust](https://www.rust-lang.org) with [Clippy](https://doc.rust-lang.org/clippy) when turned on, see [Rust](#rust)). Missing linters are skipped with a warning.
+- committing code that is not linted ([Go](https://go.dev) with [golangci-lint](https://golangci-lint.run) and [staticcheck](https://staticcheck.io), [Node.js](https://nodejs.org) and [Salesforce](https://developer.salesforce.com) LWC/Aura with the project's [ESLint](https://eslint.org), [Rust](https://www.rust-lang.org) with [Clippy](https://doc.rust-lang.org/clippy) when turned on, see [Rust](#rust), [Helm](https://helm.sh) charts with `helm lint` when the chart's files are staged). Missing linters are skipped with a warning.
 - force Pull Request usage
 
 In case you do not want either of these features, you can turn them off with:
@@ -181,6 +183,8 @@ git config gitflow.path.chart path/to/chart
 ```
 
 The default location is: `chart/`
+
+In a Helm repository, the chart is the version file, so it is bumped once, like any version file (see [Helm](#helm)).
 
 You can turn off the chart feature with:
 
@@ -286,7 +290,8 @@ By default, the scripts look for the file carrying the version of the repository
 - Go: the Go file that contains a line like `var VERSION = "1.2.3"`. It can be in a subfolder (e.g., `src/backend/version.go`); the shallowest match wins;
 - Rust: the shallowest `Cargo.toml`, which is the workspace root in a workspace (see [Rust](#rust));
 - Node.js: `package.json`;
-- Salesforce: `sfdx-project.json`.
+- Salesforce: `sfdx-project.json`;
+- Helm: the `Chart.yaml` in `gitflow.path.chart` (default: `chart/`), otherwise the shallowest `Chart.yaml` (see [Helm](#helm)).
 
 You can point the scripts to another file with:
 
@@ -303,6 +308,12 @@ git config gitflow.path.packagejson path/to/package.json
 ```
 
 When searching, the scripts only consider the files known to git (tracked, or new and not ignored), and they skip hidden folders (e.g., `.local/`), `vendor/`, and `node_modules/`.
+
+### Helm
+
+In a Helm repository (e.g., an umbrella chart), the version of the repository is the `version` of the chart. The `appVersion` is left alone, as it does not follow the version of the repository: update it manually when needed.
+
+When the chart has `dependencies`, starting a release or a hotfix reminds you to update them (and `Chart.lock`) before finishing it, with `make dep` if the `Makefile` has a `dep` recipe, with `helm dependency update` otherwise.
 
 ### Rust
 
@@ -422,6 +433,8 @@ Depending on the language, the scripts will _bump_ the following files:
   - _package.json_ as well, if the repository contains one (for an embedded web client).
 - Node.js:
   - _package.json_.
+- Helm:
+  - _Chart.yaml_: the `version` only, the `appVersion` is left alone (see [Helm](#helm)).
 - Salesforce:
   - _sfdx-project.json_: the version is read from `versionNumber` (e.g., `"1.2.3.NEXT"`), then both `versionNumber` and `versionName` are updated. If patch bumps are not supported (`gitflow.version-patch-supported` is `false`), the trailing `.0` is removed from `versionName` (e.g., `1.3.0` becomes `1.3`);
   - _package.json_, if present at the root of the repository;
@@ -460,7 +473,7 @@ git flow release start major
 
 You do not need to repeat the version when finishing the release/hotfix if you are on their branch.
 
-As stated earlier, if the repository has a "chart" folder, the scripts will update the "appVersion" accordingly as well.
+As stated earlier, if the repository has a "chart" folder, the scripts will update the "appVersion" accordingly as well (except in a Helm repository, see [Helm](#helm)).
 They will also bump the chart version according to the same rules used for the application version.
 
 ### Features and Bugfixes

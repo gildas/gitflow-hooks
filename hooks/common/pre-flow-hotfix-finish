@@ -38,9 +38,7 @@ if get_config_bool gitflow.use-pull-request true; then
   PR_STATE=$(get_pull_request_state $ORIGIN $BRANCH)
   die_on_error "There is no Pull Request for branch $BRANCH, please publish this hotfix before finishing it."
   verbose "Pull Request state for branch $BRANCH is: $PR_STATE"
-  if [[ -n ${PR_STATE} &&  ${PR_STATE^^} != MERGED ]]; then
-    die "There is a Pull Request that is not yet merged, please wait (Status: $PR_STATE)"
-  fi
+  check_pull_request_merged "$PR_STATE" "$BRANCH" hotfix "$VERSION" || exit 1
 else
   verbose "Pull requests are disabled."
 fi

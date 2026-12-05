@@ -52,6 +52,7 @@ pub enum Language {
     Node,
     Go,
     Rust,
+    Helm,
 }
 
 impl Language {
@@ -62,6 +63,7 @@ impl Language {
             Language::Node => "node",
             Language::Go => "go",
             Language::Rust => "rust",
+            Language::Helm => "helm",
         }
     }
 
@@ -79,6 +81,34 @@ impl Language {
         } else {
             None
         }
+    }
+
+    /// Finds the language of the repository in the given source folders, the first match wins
+    ///
+    /// A Helm chart only makes a Helm repository when no other language is found in any of the folders
+    pub fn find(repo: &Path, sources: &[&str]) -> Option<Language> {
+        sources
+            .iter()
+            .find_map(|source| Language::detect(&repo.join(source)))
+            .or_else(|| {
+                sources
+                    .iter()
+                    .find_map(|source| Language::detect_helm(&repo.join(source)))
+            })
+    }
+
+    /// Detects a Helm repository (e.g.: an umbrella chart) in the given folder
+    ///
+    /// Only used when no other language is found, as applications often carry their own chart
+    pub fn detect_helm(folder: &Path) -> Option<Language> {
+        let has_chart = folder.join("Chart.yaml").is_file()
+            || folder.join("chart/Chart.yaml").is_file()
+            || fs::read_dir(folder.join("charts")).is_ok_and(|entries| {
+                entries
+                    .flatten()
+                    .any(|entry| entry.path().join("Chart.yaml").is_file())
+            });
+        has_chart.then_some(Language::Helm)
     }
 }
 
@@ -221,9 +251,7 @@ impl Injector {
         } else {
             self.sources.iter().map(String::as_str).collect()
         };
-        let language = sources
-            .iter()
-            .find_map(|source| Language::detect(&repo.join(source)))
+        let language = Language::find(repo, &sources)
             .ok_or_else(|| format!("Unable to find language for {}", repo.display()))?;
         verbose!("Language: {}", language.name());
 
@@ -1117,6 +1145,36 @@ mod tests {
     }
 
     #[test]
+    fn detects_helm_repositories() {
+        let dir = temp_hooks("helm-root");
+        assert_eq!(Language::detect_helm(&dir), None);
+        fs::write(dir.join("Chart.yaml"), "apiVersion: v2\n").unwrap();
+        assert_eq!(Language::detect_helm(&dir), Some(Language::Helm));
+        fs::remove_dir_all(&dir).unwrap();
+
+        for chart in ["chart", "charts/myapp"] {
+            let dir = temp_hooks("helm-sub");
+            fs::create_dir_all(dir.join(chart)).unwrap();
+            fs::write(dir.join(chart).join("Chart.yaml"), "apiVersion: v2\n").unwrap();
+            assert_eq!(Language::detect_helm(&dir), Some(Language::Helm), "{chart}");
+            fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn prefers_the_application_language_over_its_chart() {
+        let dir = temp_hooks("helm-go");
+        fs::create_dir_all(dir.join("chart")).unwrap();
+        fs::write(dir.join("chart/Chart.yaml"), "apiVersion: v2\n").unwrap();
+        assert_eq!(Language::find(&dir, &DEFAULT_SOURCES), Some(Language::Helm));
+        // The chart at the root does not hide the code in a source folder
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("src/go.mod"), "module example.com/app\n").unwrap();
+        assert_eq!(Language::find(&dir, &DEFAULT_SOURCES), Some(Language::Go));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn recognizes_our_pre_commit() {
         let ours = HOOKS.get_file("common/pre-commit").unwrap().contents();
         assert!(is_our_hook(ours));
@@ -1292,7 +1350,7 @@ mod tests {
     #[test]
     fn recognizes_all_our_hooks() {
         let injector = injector();
-        for folder in ["common", "go", "node", "rust", "salesforce"] {
+        for folder in ["common", "go", "helm", "node", "rust", "salesforce"] {
             for name in injector.hook_names(folder).unwrap() {
                 let contents = HOOKS
                     .get_file(format!("{folder}/{name}"))

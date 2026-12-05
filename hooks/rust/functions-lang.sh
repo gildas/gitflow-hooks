@@ -63,7 +63,7 @@ function find_version_file() { # {{{2
     # Use the shallowest Cargo.toml (e.g.: Cargo.toml, src/backend/Cargo.toml), which is the workspace root, if any
     file=$(list_repository_files Cargo.toml '*/Cargo.toml' | head -n 1)
   fi
-  [[ -n $file && $file != /* ]] && file="$ROOT_DIR/$file"
+  [[ -n $file ]] && ! is_absolute_path "$file" && file="$ROOT_DIR/$file"
 
   [[ -f $file ]] || return $(error "Failed to find a Cargo.toml in $ROOT_DIR")
 
