@@ -107,7 +107,38 @@ pub fn choose(
 
     // A repository without any branch (e.g.: git init, then git fetch): take the branches of origin,
     // otherwise git flow creates them, as there is nothing to create them from
+    // The develop branch given on the command line cannot be the main branch
+    let requested_develop = request.develop.unwrap_or("");
+
     if repo.local.is_empty() {
+        // Without a main branch on origin, the main branch is created from the develop branch of origin once checked out,
+        // otherwise git flow creates it (git flow AVH refuses a repository with commits but without its main branch)
+        let develop_on_origin = match request.develop {
+            Some(name) => is_remote(name).then_some(name),
+            None => find(
+                &develop_names,
+                repo.remote,
+                request.main.unwrap_or(&main_default),
+            ),
+        };
+        let missing_main = |name: &str, why: &str| {
+            let main = match develop_on_origin {
+                Some(develop) => Branch::new(name, Source::Create(develop.to_string())),
+                None => Branch::new(name, Source::GitFlow),
+            };
+            let how = match develop_on_origin {
+                Some(develop) => {
+                    format!("it will be created from {develop}, checked out from origin")
+                }
+                None => "git flow will create it".to_string(),
+            };
+            explain(
+                "Main",
+                &main,
+                &format!("{why}{how}, as the repository has no branch yet"),
+            );
+            main
+        };
         let main = match request.main {
             Some(name) if is_remote(name) => {
                 let main = Branch::new(name, Source::Remote);
@@ -118,16 +149,8 @@ pub fn choose(
                 );
                 main
             }
-            Some(name) => {
-                let main = Branch::new(name, Source::GitFlow);
-                explain(
-                    "Main",
-                    &main,
-                    "from the command line, git flow will create it as the repository has no branch yet",
-                );
-                main
-            }
-            None => match find(&main_names, repo.remote, "") {
+            Some(name) => missing_main(name, "from the command line, "),
+            None => match find(&main_names, repo.remote, requested_develop) {
                 Some(name) => {
                     let main = Branch::new(name, Source::Remote);
                     explain(
@@ -137,18 +160,10 @@ pub fn choose(
                     );
                     main
                 }
-                None => {
-                    let main = Branch::new(&main_default, Source::GitFlow);
-                    explain(
-                        "Main",
-                        &main,
-                        &format!(
-                            "git flow will create it, as the repository has no branch yet and none of {} is on origin",
-                            main_names.join(", ")
-                        ),
-                    );
-                    main
-                }
+                None => missing_main(
+                    &main_default,
+                    &format!("none of {} is on origin, ", main_names.join(", ")),
+                ),
             },
         };
         let missing = |name: &str| match main.source {
@@ -230,7 +245,7 @@ pub fn choose(
                 "The main branch \"{name}\" exists neither locally nor on origin, create it first"
             )));
         }
-        None => find(&main_names, repo.local, "").map(|name| {
+        None => find(&main_names, repo.local, requested_develop).map(|name| {
             let main = Branch::new(name, Source::Local);
             explain("Main", &main, "found locally");
             main
@@ -291,11 +306,19 @@ pub fn choose(
             let chosen = Branch::new(&main_name, Source::Local);
             explain("Main", &chosen, "chosen by you");
             main = Some(chosen);
-            if request.develop.is_none()
-                && let Some(name) = develop_name
-            {
-                let chosen = Branch::new(&name, Source::Local);
-                explain("Develop", &chosen, "chosen by you");
+            if request.develop.is_none() {
+                let chosen = match develop_name {
+                    Some(name) => Branch::new(&name, Source::Local),
+                    // Even when origin has a develop branch: the user chose to create one
+                    None => Branch::new(&develop_default, Source::Create(main_name.clone())),
+                };
+                let why = match &chosen.source {
+                    Source::Create(from) => {
+                        format!("chosen by you, it will be created from {from}")
+                    }
+                    _ => "chosen by you".to_string(),
+                };
+                explain("Develop", &chosen, &why);
                 develop = Some(chosen);
             }
         }
@@ -816,5 +839,69 @@ mod tests {
             develop: Some("production"),
         };
         assert!(choose_with("", "", &["production"], &[], &request).is_err());
+    }
+
+    // Review of 680f275
+
+    #[test]
+    fn the_requested_develop_branch_is_not_the_main_branch() {
+        let request = Request {
+            main: None,
+            develop: Some("master"),
+        };
+        let branches = choose_with("", "", &["master", "production"], &[], &request).unwrap();
+        assert_eq!(
+            branches,
+            (
+                branch("production", Source::Local),
+                branch("master", Source::Local)
+            )
+        );
+        let branches = choose_with("", "", &[], &["master", "production"], &request).unwrap();
+        assert_eq!(
+            branches,
+            (
+                branch("production", Source::Remote),
+                branch("master", Source::Remote)
+            )
+        );
+    }
+
+    #[test]
+    fn empty_repository_creates_main_from_the_develop_branch_of_origin() {
+        let branches = configured(&[], &["develop"]).unwrap();
+        assert_eq!(
+            branches,
+            (
+                create("master", "develop"),
+                branch("develop", Source::Remote)
+            )
+        );
+        let request = Request {
+            main: Some("trunk"),
+            develop: None,
+        };
+        let branches = choose_with("", "", &[], &["dev"], &request).unwrap();
+        assert_eq!(
+            branches,
+            (create("trunk", "dev"), branch("dev", Source::Remote))
+        );
+    }
+
+    #[test]
+    fn creating_develop_when_asked_ignores_origin() {
+        let (local, remote) = (names(&["bar", "foo"]), names(&["develop"]));
+        let repo = Repository {
+            local: &local,
+            remote: &remote,
+            configured_main: "master",
+            configured_develop: "dev",
+        };
+        let ask = |_: &[String], _: Option<&str>| Ok(("foo".to_string(), None));
+        let branches = choose(&repo, &Request::default(), ask).unwrap();
+        assert_eq!(
+            branches,
+            (branch("foo", Source::Local), create("dev", "foo"))
+        );
     }
 }
