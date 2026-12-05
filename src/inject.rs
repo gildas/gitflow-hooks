@@ -469,9 +469,13 @@ impl Injector {
     fn resolve_branches(&self, repo: &Path) -> Result<(Branch, Branch), Failure> {
         let local = self.branch_names(repo, "refs/heads/")?;
         let remote = self.branch_names(repo, "refs/remotes/origin/")?;
-        let configured_main = self.git_get(repo, &["config", "--get", "gitflow.branch.master"])?;
-        let configured_develop =
-            self.git_get(repo, &["config", "--get", "gitflow.branch.develop"])?;
+        // The git config is ignored when the command line gives the branch, so an invalid value there does not matter
+        let configured = |key: &str, requested: &Option<String>| match requested {
+            Some(_) => Ok(String::new()),
+            None => self.git_get(repo, &["config", "--get", key]),
+        };
+        let configured_main = configured("gitflow.branch.master", &self.main_branch)?;
+        let configured_develop = configured("gitflow.branch.develop", &self.develop_branch)?;
         // Like --main and --develop, as the names end up in git commands
         for (key, name) in [
             ("gitflow.branch.master", &configured_main),
@@ -1522,6 +1526,30 @@ mod tests {
         };
         assert!(injector().prepare_branches(&dir, &main, &develop).is_err());
         assert!(local_branch_exists(&dir, "dev"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_command_line_overrides_invalid_configured_branch_names() {
+        let dir = temp_repo("override-invalid-names", &["main", "develop"]);
+        git(&dir, &["config", "gitflow.branch.master", "-D"]);
+        git(&dir, &["config", "gitflow.branch.develop", "bad..name"]);
+        let both = Injector {
+            main_branch: Some("main".into()),
+            develop_branch: Some("develop".into()),
+            ..injector()
+        };
+        let branches = both.resolve_branches(&dir).unwrap();
+        assert_eq!(resolved(&branches), ("main", "develop"));
+        // Only the overridden one is ignored
+        let main_only = Injector {
+            main_branch: Some("main".into()),
+            ..injector()
+        };
+        assert!(matches!(
+            main_only.resolve_branches(&dir),
+            Err(Failure::Fatal(_))
+        ));
         fs::remove_dir_all(&dir).unwrap();
     }
 }
