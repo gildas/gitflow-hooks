@@ -497,6 +497,44 @@ function get_repo() { # {{{2
   return 0
 } # 2}}}
 
+# Explains how to finish the publish when the Pull Request could not be created
+# The branch is already on the remote at that point, so running git flow publish again fails
+function pull_request_help() { # {{{2
+  local origin=$1
+  local source=$2
+  local destination=$3
+  local title=$4
+  local repo_type=$5
+  local repo=$6
+  local missing_destination=$7
+  local command
+
+  case $repo_type in
+    github)    command="gh pr create --repo $repo --head $source --base $destination --title \"$title\" --fill" ;;
+    bitbucket) command="bb pr create --repository $repo --source $source --destination $destination --title \"$title\"" ;;
+    gitlab)    command="glab mr create --source-branch $source --target-branch $destination --title \"$title\"" ;;
+  esac
+  {
+    echo ""
+    echo -e "${YELLOW}The branch $source was pushed to $origin, but its Pull Request could not be created.${DEFAULT}"
+    echo "Do not run git flow publish again: it would fail, as $source is already on $origin."
+    echo "Instead:"
+    if [[ -n $missing_destination ]]; then
+      echo "  1. Push $destination to $origin:"
+      echo "       git push --set-upstream $origin $destination"
+    else
+      echo "  1. Fix the problem reported above (authentication, permissions, network, ...)"
+    fi
+    if [[ -n $command ]]; then
+      echo "  2. Create the Pull Request:"
+      echo "       $command"
+    else
+      echo "  2. Create the Pull Request from $source into $destination on $origin"
+    fi
+    echo ""
+  } >&2
+} # 2}}}
+
 function create_pull_request() { #{{{2
   local origin=$1
   local source=$2
