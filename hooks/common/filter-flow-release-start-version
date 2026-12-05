@@ -71,7 +71,7 @@ if get_config_bool gitflow.bump-appveyor true; then
   fi
 fi
 
-if get_config_bool gitflow.bump-chart true; then
+if bumps_chart "$CHART_DIR/Chart.yaml" "$VERSION_FILE"; then
   if [[ -f $CHART_DIR/Chart.yaml ]]; then
     update_chart_appversion "$CHART_DIR/Chart.yaml" $VERSION
     if [[ ! $BUMP =~ [0-9]+\.[0-9]+\.[0-9]+ ]]; then

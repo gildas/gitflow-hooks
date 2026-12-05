@@ -13,7 +13,7 @@ function find_version_file() { # {{{2
       fi
     done < <(list_repository_files '*.go')
   fi
-  [[ -n $file && $file != /* ]] && file="$ROOT_DIR/$file"
+  [[ -n $file ]] && ! is_absolute_path "$file" && file="$ROOT_DIR/$file"
 
   [[ -f $file ]] || return $(error "Failed to find a file carrying the version in $ROOT_DIR")
 

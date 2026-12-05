@@ -22,14 +22,13 @@ ROOT_DIR=$(git rev-parse --show-toplevel)
 
 function color()        { echo -e "\e38;5;$0m"; }
 function title()        { local title="$@" ; local len=$((114 - ${#title})) ; local s=$(printf '𝄙%.0s' $(seq 1 $len)) ;  echo -e "\033[34;1m▶\033[0m \0033[1m$title $s\033[0m" >&2; }
-function subtitle()     { echo -e "\033[34;1m▶\033[0m \0033[1m$@\033[0m" >&2; }
-function success()      { echo -e "${GREEN}${CHECK} $@${OFF}" >&2; }
-function failure()      { echo -e "${RED}${CROSS} $@${OFF}" >&2; }
-function success()      { echo -e "${CHECK} $@" >&2 ; }
-function trace()        { (( VERBOSE > 1 )) && echo -e "${CYAN}$@${DEFAULT}" >&2; }
+function subtitle()     { echo -e "\033[34;1m▶\033[0m \0033[1m$*\033[0m" >&2; }
+function failure()      { echo -e "${RED}${CROSS} $*${OFF}" >&2; }
+function success()      { echo -e "${CHECK} $*" >&2 ; }
+function trace()        { (( VERBOSE > 1 )) && echo -e "${CYAN}$*${DEFAULT}" >&2; }
 function verbose()      { (( VERBOSE > 0 )) && echo -e "$@" >&2; }
-function warn()         { echo -e "${YELLOW}Warning: $@${DEFAULT}" >&2; }
-function error()        { local status=$? ; echo -e "${CROSS} ${RED}Error: $@${DEFAULT}" >&2; (( status )) && return $status || return 1; }
+function warn()         { echo -e "${YELLOW}Warning: $*${DEFAULT}" >&2; }
+function error()        { local status=$? ; echo -e "${CROSS} ${RED}Error: $*${DEFAULT}" >&2; (( status )) && return $status || return 1; }
 function die()          { error "${1:-Unknown Error}, Error: ${2:-1}" ; exit ${2:-1} ; }
 function die_on_error() { local status=$? ; (( status )) && die "$@" $status; }
 
@@ -340,9 +339,13 @@ function get_version_tag() { # {{{2
 function get_chart_version() { # {{{2
   local status
   local file=$1
-  local version=$(grep "^version:" "$file" | sed -E "s/^version:[ ]+([0-9]+\.[0-9]+\.[0-9]+)/\1/")
-  status=$? ; (( status )) && { (exit $status); return $(error "Failed to get the version from $file "); }
-  printf "%s" $version
+  local version
+
+  # The YAML scalar can be quoted and followed by a comment (e.g.: version: "1.2.3" # chart version)
+  version=$(sed -nE "s/^version:[[:space:]]*[\"']?([0-9]+\.[0-9]+\.[0-9]+)[\"']?[[:space:]]*(#.*)?\$/\1/p" "$file" | head -n 1)
+  status=$? ; (( status )) && { (exit $status); return $(error "Failed to get the version from $file"); }
+  [[ -n $version ]] || return $(error "Failed to get the version from $file")
+  printf "%s" "$version"
   return 0
 } # 2}}}
 
@@ -379,6 +382,16 @@ function update_chart_appversion() { # {{{2
     rm -f "$file.bak"
   fi
   return 0
+} # 2}}}
+
+# bumps_chart tells if the hooks bump the Helm Chart (version and appVersion) besides the version file
+#
+# They do not when gitflow.bump-chart is false, when there is no chart,
+# or when the chart is the version file (e.g.: a Helm repository), the language bumps it like any version file
+#
+# Usage: bumps_chart <chart file> <version file>
+function bumps_chart() { # {{{2
+  get_config_bool gitflow.bump-chart true && [[ -f $1 && ! $1 -ef $2 ]]
 } # 2}}}
 
 function update_dockerfile_version() { # {{{2
@@ -498,6 +511,44 @@ function get_repo() { # {{{2
   return 0
 } # 2}}}
 
+# Explains how to finish the publish when the Pull Request could not be created
+# The branch is already on the remote at that point, so running git flow publish again fails
+function pull_request_help() { # {{{2
+  local origin=$1
+  local source=$2
+  local destination=$3
+  local title=$4
+  local repo_type=$5
+  local repo=$6
+  local missing_destination=$7
+  local command
+
+  case $repo_type in
+    github)    command="gh pr create --repo $repo --head $source --base $destination --title \"$title\" --fill" ;;
+    bitbucket) command="bb pr create --repository $repo --source $source --destination $destination --title \"$title\"" ;;
+    gitlab)    command="glab mr create --source-branch $source --target-branch $destination --title \"$title\"" ;;
+  esac
+  {
+    echo ""
+    echo -e "${YELLOW}The branch $source was pushed to $origin, but its Pull Request could not be created.${DEFAULT}"
+    echo "Do not run git flow publish again: it would fail, as $source is already on $origin."
+    echo "Instead:"
+    if [[ -n $missing_destination ]]; then
+      echo "  1. Push $destination to $origin:"
+      echo "       git push --set-upstream $origin $destination"
+    else
+      echo "  1. Fix the problem reported above (authentication, permissions, network, ...)"
+    fi
+    if [[ -n $command ]]; then
+      echo "  2. Create the Pull Request:"
+      echo "       $command"
+    else
+      echo "  2. Create the Pull Request from $source into $destination on $origin"
+    fi
+    echo ""
+  } >&2
+} # 2}}}
+
 function create_pull_request() { #{{{2
   local origin=$1
   local source=$2
@@ -511,6 +562,16 @@ function create_pull_request() { #{{{2
   repo=$(get_repo $origin)
   status=$? ; (( status )) && { error "Failed to retrieve the repository name"; return $status; }
   [[ -z $repo ]] && { error "Failed to retrieve repository name (empty)"; return 1; }
+
+  # The Pull Request needs the destination on the remote, otherwise gh, bb, and glab fail with obscure errors
+  # git ls-remote --exit-code returns 2 when the branch is missing, other errors (e.g.: network) are left to the PR tools
+  git ls-remote --exit-code --heads "$origin" "refs/heads/$destination" &>/dev/null
+  status=$?
+  if (( status == 2 )); then
+    error "The branch $destination does not exist on $origin"
+    pull_request_help "$origin" "$source" "$destination" "$title" "$repo_type" "$repo" missing
+    return 1
+  fi
 
   verbose "Creating a Pull Request on repository $repo from $source to $destination"
   case $repo_type in
@@ -533,8 +594,8 @@ function create_pull_request() { #{{{2
       if command -v bb &>/dev/null; then
         local profile
         profile=$(bb profile which --output json | jq --raw-output --exit-status '.name')
-        status=$? ; (( status )) && { error "Failed to find the current bitbucket profile"; return $status; }
-        [[ -z $profile ]] && { error "Failed to find the current bitbucket profile, please add it to your .git/config"; return 1; }
+        status=$? ; (( status )) && { error "Failed to find the current bitbucket profile"; pull_request_help "$origin" "$source" "$destination" "$title" "$repo_type" "$repo"; return $status; }
+        [[ -z $profile ]] && { error "Failed to find the current bitbucket profile, please add it to your .git/config"; pull_request_help "$origin" "$source" "$destination" "$title" "$repo_type" "$repo"; return 1; }
         bb ${profile:+--profile $profile} pr create \
           --title       "$title" \
           --description "$body" \
@@ -569,6 +630,49 @@ function create_pull_request() { #{{{2
       echo "$body. It will be deleted automatically."
       ;;
   esac
+  status=$?
+  (( status )) && pull_request_help "$origin" "$source" "$destination" "$title" "$repo_type" "$repo"
+  return $status
+} # 2}}}
+
+# Stops the finish when the Pull Request of the branch is not merged, explaining what to do
+# The states are the ones of GitHub (OPEN, CLOSED, MERGED), Bitbucket (OPEN, DECLINED, SUPERSEDED, MERGED),
+# and GitLab (opened, closed, locked, merged)
+function check_pull_request_merged() { # {{{2
+  local state=$1
+  local branch=$2
+  local kind=$3     # feature, bugfix, release, hotfix
+  local name=$4     # the name given to git flow (e.g.: the version of a release)
+
+  [[ -z $state || ${state^^} == MERGED ]] && return 0
+  case ${state^^} in
+    OPEN|OPENED|LOCKED)
+      error "The Pull Request of $branch is not merged yet (Status: $state)"
+      {
+        echo ""
+        echo "Merge the Pull Request first, then run again: git flow $kind finish $name"
+        echo ""
+      } >&2
+      ;;
+    CLOSED|DECLINED|SUPERSEDED)
+      error "The Pull Request of $branch was closed without being merged (Status: $state)"
+      {
+        echo ""
+        echo "Finishing now would merge $branch without a merged Pull Request. Instead, either:"
+        echo "  - reopen the Pull Request (or create a new one), merge it, then run again:"
+        echo "      git flow $kind finish $name"
+        echo "  - or merge $branch without a Pull Request:"
+        echo "      git -c gitflow.use-pull-request=false flow $kind finish $name"
+        echo "  - or drop $branch, if its work is not needed anymore:"
+        echo "      git flow $kind delete $name"
+        echo ""
+      } >&2
+      ;;
+    *)
+      error "The Pull Request of $branch is not merged (Status: $state)"
+      ;;
+  esac
+  return 1
 } # 2}}}
 
 function get_pull_request_state() { # {{{2
@@ -639,7 +743,7 @@ function update_and_stage_package_json() { # {{{2
 
   # Use the shallowest package.json (e.g.: package.json, src/frontend/package.json)
   [[ -z $file ]] && file=$(list_repository_files package.json '*/package.json' | head -n 1)
-  [[ -n $file && $file != /* ]] && file="$ROOT_DIR/$file"
+  [[ -n $file ]] && ! is_absolute_path "$file" && file="$ROOT_DIR/$file"
 
   if [[ ! -f $file ]]; then
     trace "No package.json found, skipping"

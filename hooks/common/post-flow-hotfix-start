@@ -42,8 +42,12 @@ fi
 
 verbose "We are now in branch ${ORIGIN:+$ORIGIN/}$BRANCH based on $BASE and the new version is $VERSION"
 
-if get_config_bool gitflow.bump-chart true; then
-  CHART_DIR=$(get_config gitflow.path.chart "$ROOT_DIR/chart")
+VERSION_FILE=$(find_version_file)
+die_on_error "Failed to find a version file in the repository. Please create one or set the gitflow.path.versionfile configuration variable."
+verbose "Reading version from $VERSION_FILE"
+
+CHART_DIR=$(get_config gitflow.path.chart "$ROOT_DIR/chart")
+if bumps_chart "$CHART_DIR/Chart.yaml" "$VERSION_FILE"; then
   if [[ -f $CHART_DIR/Chart.yaml ]]; then
     if [[ -n $(find_stash chart) ]]; then
       pop_stash chart
@@ -70,10 +74,6 @@ if get_config_bool gitflow.bump-appveyor true; then
   fi
 fi
 
-VERSION_FILE=$(find_version_file)
-die_on_error "Failed to find a version file in the repository. Please create one or set the gitflow.path.versionfile configuration variable."
-verbose "Reading version from $VERSION_FILE"
-
 VERSION=$(normalize_version "$VERSION")
 
 update_and_stage_version_file "$VERSION_FILE" $VERSION
@@ -91,6 +91,9 @@ fi
 
 git commit -m "Bumped to version $VERSION"
 die_on_error "Failed to commit new version $VERSION"
+
+# The language can tell what to do next (e.g.: update the Helm dependencies)
+declare -F start_instructions &>/dev/null && start_instructions hotfix "$BRANCH"
 
 if get_config_bool gitflow.use-pull-request true; then
   echo "This repository uses Pull Requests."
