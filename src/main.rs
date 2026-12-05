@@ -27,11 +27,11 @@ struct Cli {
     #[arg(long = "no-pull-request", visible_alias = "no-pr")]
     no_pull_request: bool,
 
-    /// Main (production) branch to use when initializing git flow [default: gitflow.branch.master from the git config, else git flow's default]
+    /// Main (production) branch to use when initializing git flow [default: gitflow.branch.master from the git config if it exists, else an existing main, master, production, or prod branch]
     #[arg(long = "main", visible_alias = "master", value_name = "BRANCH", value_parser = parse_branch)]
     main_branch: Option<String>,
 
-    /// Develop branch to use when initializing git flow [default: gitflow.branch.develop from the git config, else git flow's default]
+    /// Develop branch to use when initializing git flow [default: gitflow.branch.develop from the git config if it exists, else an existing develop, dev, development, or devel branch]
     #[arg(long = "develop", visible_alias = "dev", value_name = "BRANCH", value_parser = parse_branch)]
     develop_branch: Option<String>,
 

@@ -89,6 +89,10 @@ Use `-v` to display more information and `--noop` (or `--dry-run`) to see what w
 
 `hook-it` checks that the repository is valid and has git-flow already; if not, it tries to initialize git-flow in the repository. With git-flow-next, it uses the branch names from `gitflow.branch.master` and `gitflow.branch.develop` if they are set anywhere in your git config (e.g., `git config --global gitflow.branch.develop dev`), instead of git-flow-next's defaults (`main` and `develop`).
 
+When the configured branches do not exist in the repository, `hook-it` uses the existing ones instead of creating new branches: the first of `main`, `master`, `production`, `prod` for the main branch, and the first of `develop`, `dev`, `development`, `devel` for the develop branch. Branches on `origin` count too: if your clone only has `production` but `origin` also has `develop`, `hook-it` creates a local `develop` tracking `origin/develop`. When none of them exist, the configured branches (or git flow's defaults) are used.
+
+If the repository has more than one of these branches (e.g., both `master` and `production`) and none of them is the configured one, `hook-it` picks the one that comes first in the lists above (`master` here), whether it is local or on `origin`. If that is not the branch you want, choose it on the command line with `--main` and `--develop`.
+
 You can also choose the branches on the command line, which takes precedence over the git config:
 
 ```bash
