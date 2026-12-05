@@ -339,9 +339,13 @@ function get_version_tag() { # {{{2
 function get_chart_version() { # {{{2
   local status
   local file=$1
-  local version=$(grep "^version:" "$file" | sed -E "s/^version:[ ]+([0-9]+\.[0-9]+\.[0-9]+)/\1/")
-  status=$? ; (( status )) && { (exit $status); return $(error "Failed to get the version from $file "); }
-  printf "%s" $version
+  local version
+
+  # The YAML scalar can be quoted and followed by a comment (e.g.: version: "1.2.3" # chart version)
+  version=$(sed -nE "s/^version:[[:space:]]*[\"']?([0-9]+\.[0-9]+\.[0-9]+)[\"']?[[:space:]]*(#.*)?\$/\1/p" "$file" | head -n 1)
+  status=$? ; (( status )) && { (exit $status); return $(error "Failed to get the version from $file"); }
+  [[ -n $version ]] || return $(error "Failed to get the version from $file")
+  printf "%s" "$version"
   return 0
 } # 2}}}
 
