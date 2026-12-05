@@ -549,6 +549,16 @@ function create_pull_request() { #{{{2
   status=$? ; (( status )) && { error "Failed to retrieve the repository name"; return $status; }
   [[ -z $repo ]] && { error "Failed to retrieve repository name (empty)"; return 1; }
 
+  # The Pull Request needs the destination on the remote, otherwise gh, bb, and glab fail with obscure errors
+  # git ls-remote --exit-code returns 2 when the branch is missing, other errors (e.g.: network) are left to the PR tools
+  git ls-remote --exit-code --heads "$origin" "refs/heads/$destination" &>/dev/null
+  status=$?
+  if (( status == 2 )); then
+    error "The branch $destination does not exist on $origin"
+    pull_request_help "$origin" "$source" "$destination" "$title" "$repo_type" "$repo" missing
+    return 1
+  fi
+
   verbose "Creating a Pull Request on repository $repo from $source to $destination"
   case $repo_type in
     github)
@@ -570,8 +580,8 @@ function create_pull_request() { #{{{2
       if command -v bb &>/dev/null; then
         local profile
         profile=$(bb profile which --output json | jq --raw-output --exit-status '.name')
-        status=$? ; (( status )) && { error "Failed to find the current bitbucket profile"; return $status; }
-        [[ -z $profile ]] && { error "Failed to find the current bitbucket profile, please add it to your .git/config"; return 1; }
+        status=$? ; (( status )) && { error "Failed to find the current bitbucket profile"; pull_request_help "$origin" "$source" "$destination" "$title" "$repo_type" "$repo"; return $status; }
+        [[ -z $profile ]] && { error "Failed to find the current bitbucket profile, please add it to your .git/config"; pull_request_help "$origin" "$source" "$destination" "$title" "$repo_type" "$repo"; return 1; }
         bb ${profile:+--profile $profile} pr create \
           --title       "$title" \
           --description "$body" \
@@ -606,6 +616,9 @@ function create_pull_request() { #{{{2
       echo "$body. It will be deleted automatically."
       ;;
   esac
+  status=$?
+  (( status )) && pull_request_help "$origin" "$source" "$destination" "$title" "$repo_type" "$repo"
+  return $status
 } # 2}}}
 
 function get_pull_request_state() { # {{{2
