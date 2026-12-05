@@ -472,6 +472,17 @@ impl Injector {
         let configured_main = self.git_get(repo, &["config", "--get", "gitflow.branch.master"])?;
         let configured_develop =
             self.git_get(repo, &["config", "--get", "gitflow.branch.develop"])?;
+        // Like --main and --develop, as the names end up in git commands
+        for (key, name) in [
+            ("gitflow.branch.master", &configured_main),
+            ("gitflow.branch.develop", &configured_develop),
+        ] {
+            if !name.is_empty() && !self.is_valid_branch_name(repo, name)? {
+                return Err(Failure::Fatal(format!(
+                    "{key} is set to \"{name}\" in your git config, which is not a valid branch name"
+                )));
+            }
+        }
         verbose!(
             "Local branches: {}, branches on origin: {}",
             list_or_none(&local),
@@ -490,6 +501,17 @@ impl Injector {
             },
             |branches, create| self.ask_branches(repo, branches, create),
         )
+    }
+
+    /// Tells if git accepts the name as a branch name (e.g.: -D or a..b are refused)
+    fn is_valid_branch_name(&self, repo: &Path, name: &str) -> Result<bool, String> {
+        Command::new(&self.git)
+            .arg("-C")
+            .arg(repo)
+            .args(["check-ref-format", "--branch", name])
+            .output()
+            .map(|output| output.status.success())
+            .map_err(|err| format!("Failed to run {}: {err}", self.git))
     }
 
     /// The branches under the given prefix (e.g.: refs/heads/), without it
@@ -586,6 +608,7 @@ impl Injector {
                             "branch",
                             "--quiet",
                             "--track",
+                            "--",
                             name,
                             &format!("origin/{name}"),
                         ],
@@ -593,7 +616,8 @@ impl Injector {
                 }
                 Source::Create(from) => {
                     verbose!("Creating the branch {name} from {from}");
-                    self.git_run(repo, &["branch", "--quiet", "--no-track", name, from])?;
+                    // -- so a branch name cannot be taken for an option (e.g.: -D would delete the branch)
+                    self.git_run(repo, &["branch", "--quiet", "--no-track", "--", name, from])?;
                 }
             }
         }
@@ -1468,6 +1492,36 @@ mod tests {
             injector.resolve_branches(&dir),
             Err(Failure::Skipped(_))
         ));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn refuses_invalid_configured_branch_names() {
+        let dir = temp_repo("invalid-names", &["dev", "feature/x"]);
+        git(&dir, &["checkout", "-q", "feature/x"]);
+        git(&dir, &["config", "gitflow.branch.master", "-D"]);
+        assert!(matches!(
+            injector().resolve_branches(&dir),
+            Err(Failure::Fatal(_))
+        ));
+        assert!(local_branch_exists(&dir, "dev"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn branch_names_are_never_options() {
+        let dir = temp_repo("not-options", &["dev", "feature/x"]);
+        git(&dir, &["checkout", "-q", "feature/x"]);
+        let main = Branch {
+            name: "-D".into(),
+            source: Source::Create("dev".into()),
+        };
+        let develop = Branch {
+            name: "dev".into(),
+            source: Source::Local,
+        };
+        assert!(injector().prepare_branches(&dir, &main, &develop).is_err());
+        assert!(local_branch_exists(&dir, "dev"));
         fs::remove_dir_all(&dir).unwrap();
     }
 }
