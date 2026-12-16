@@ -360,7 +360,7 @@ function update_chart_version() { # {{{2
     error "Failed to update ${file##*/}, exit code: $status"
     return $status
   else
-    success "Updated ${file##*/}"
+    (( VERBOSE )) && success "Updated ${file##*/}"
     rm -f "$file.bak"
   fi
   return 0
@@ -378,7 +378,7 @@ function update_chart_appversion() { # {{{2
     error "Failed to update ${file##*/}, exit code: $status"
     return $status
   else
-    success "Updated ${file##*/}"
+    (( VERBOSE )) && success "Updated ${file##*/}"
     rm -f "$file.bak"
   fi
   return 0
@@ -410,7 +410,7 @@ function update_dockerfile_version() { # {{{2
     error "Failed to update ${file##*/}, exit code: $status"
     return $status
   else
-    success "Updated ${file##*/}"
+    (( VERBOSE )) && success "Updated ${file##*/}"
     rm -f "$file.bak"
   fi
 } # 2}}}
@@ -429,7 +429,7 @@ function update_appveyor_version() { # {{{2
     error "Failed to update ${file##*/}, exit code: $status"
     return $status
   else
-    success "Updated ${file##*/}"
+    (( VERBOSE )) && success "Updated ${file##*/}"
     rm -f "$file.bak"
   fi
 } # 2}}}
@@ -757,7 +757,7 @@ function update_and_stage_package_json() { # {{{2
   status=$? ; (( status )) && { (exit $status); return $(error "Failed to update ${file##*/} "); }
   git add "$file"
   status=$? ; (( status )) && { (exit $status); return $(error "Failed to stage ${file##*/} "); }
-  success "Updated ${file##*/}"
+  (( VERBOSE )) && success "Updated ${file##*/}"
   rm -f "$file.bak"
   return 0
 } # 2}}}

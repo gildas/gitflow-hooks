@@ -103,7 +103,7 @@ function update_and_stage_path_dependencies() { # {{{2
     rm -f "$ROOT_DIR/$file.bak"
     git add "$ROOT_DIR/$file"
     status=$? ; (( status )) && { (exit $status); return $(error "Failed to stage $file"); }
-    success "Updated path dependencies in $file"
+    (( VERBOSE )) && success "Updated path dependencies in $file"
   done < <(list_repository_files Cargo.toml '*/Cargo.toml')
   return 0
 } # 2}}}
@@ -134,7 +134,7 @@ function update_and_stage_cargo_lock() { # {{{2
   status=$? ; (( status )) && { (exit $status); return $(error "Failed to update Cargo.lock"); }
   git add "$lock"
   status=$? ; (( status )) && { (exit $status); return $(error "Failed to stage Cargo.lock"); }
-  success "Updated Cargo.lock"
+  (( VERBOSE )) && success "Updated Cargo.lock"
   return 0
 } # 2}}}
 
@@ -166,7 +166,7 @@ function update_and_stage_version_file() { # {{{2
   cat "$updated" > "$file" && rm -f "$updated"
   git add "$file"
   status=$? ; (( status )) && { (exit $status); return $(error "Failed to stage ${file##*/}"); }
-  success "Updated ${file##*/}"
+  (( VERBOSE )) && success "Updated ${file##*/}"
 
   update_and_stage_path_dependencies "$old_version" "$version" || return 1
   update_and_stage_cargo_lock "$file" || return 1
@@ -233,7 +233,7 @@ function prettify_staged_files() { # {{{2
     rm -f "$formatted"
   done
   (( stop_processing )) && return $(error "rustfmt could not format some files")
-  success "The rustfmt tool formatted the files successfully"
+  (( VERBOSE )) && success "The rustfmt tool formatted the files successfully"
   return 0
 } # 2}}}
 
@@ -260,6 +260,6 @@ function lint_staged_files() { # {{{2
   # Note: clippy checks the working copy, not only the staged content
   (cd "$(dirname "$ROOT_DIR/$cargo_toml")" && cargo clippy --workspace --all-targets --quiet -- -D warnings)
   status=$? ; (( status )) && { (exit $status); return $(error "The clippy tool found issues"); }
-  success "The clippy tool found no issues"
+  (( VERBOSE )) && success "The clippy tool found no issues"
   return 0
 } # 2}}}
