@@ -192,7 +192,7 @@ The hooks require a chart version without a suffix before finishing a release or
 git config --bool gitflow.chart-version-must-follow-simver false
 ```
 
-This check reads the committed chart on the branch being finished, not the current working tree. For applications, it checks `Chart.yaml` in `gitflow.path.chart` (default: `chart/`), if present. For Helm repositories, it checks the configured `gitflow.path.versionfile`, or the chart in `gitflow.path.chart`, or the shallowest `Chart.yaml`, in that order. Its `version` must be a plain [`major.minor.patch`](https://simver.org/), without a prerelease or build suffix; an invalid or missing version also stops the finish. Repositories without a chart are skipped.
+This check reads the committed chart on the branch being finished, not the current working tree. For applications, it checks `Chart.yaml` in `gitflow.path.chart` (default: `chart/`), if present. For Helm repositories, it checks the configured `gitflow.path.versionfile`, or the chart in `gitflow.path.chart`, or the shallowest `Chart.yaml`, in that order. Its `version` must be a plain [`major.minor.patch`](https://simver.org/), without leading zeroes or a prerelease or build suffix; an invalid or missing version also stops the finish. Repositories without a chart are skipped.
 
 In a Helm repository, the chart is the version file, so it is bumped once, like any version file (see [Helm](#helm)).
 

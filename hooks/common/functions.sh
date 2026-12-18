@@ -353,7 +353,7 @@ function chart-version-must-follow-simver() { # {{{2
   get_config_bool gitflow.chart-version-must-follow-simver true || return 0
 
   local branch=$1
-  local commit chart_dir file version_file files contents
+  local commit chart_dir file version_file files contents version
   commit=$(git rev-parse --verify --quiet "refs/heads/${branch}^{commit}") || {
     error "Failed to find the branch being finished: $branch"
     return 1
@@ -392,8 +392,9 @@ function chart-version-must-follow-simver() { # {{{2
     error "Failed to read $file on branch $branch"
     return 1
   }
-  if ! printf '%s\n' "$contents" | get_chart_version - >/dev/null; then
-    error "Chart version in $file on branch $branch must be a plain major.minor.patch version without a suffix before finishing"
+  if ! version=$(printf '%s\n' "$contents" | get_chart_version -) ||
+     [[ ! $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+    error "Chart version in $file on branch $branch must be a plain major.minor.patch version without a suffix or leading zeroes before finishing"
     return 1
   fi
   return 0

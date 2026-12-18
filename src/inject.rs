@@ -1523,13 +1523,32 @@ mod tests {
                 "accepted {version:?}"
             );
         }
+        for version in ["01.2.3", "1.02.3", "1.2.03", "00.0.0", "\"1.02.3\""] {
+            fs::write(
+                dir.join("chart/Chart.yaml"),
+                format!("version: {version}\n"),
+            )
+            .unwrap();
+            commit();
+            for hook in ["release", "hotfix"] {
+                let result = run(hook, "master", false);
+                assert!(!result.status.success(), "{hook} accepted {version:?}");
+                assert!(String::from_utf8_lossy(&result.stderr).contains("leading zeroes"));
+            }
+        }
         fs::write(dir.join("chart/Chart.yaml"), "appVersion: 1.2.3\n").unwrap();
         commit();
         assert!(
             !run("release", "master", false).status.success(),
             "missing version accepted"
         );
-        for version in ["1.2.3", "\"1.2.3\" # release", "'1.2.3'"] {
+        for version in [
+            "0.0.0",
+            "10.0.10",
+            "1.2.3",
+            "\"1.2.3\" # release",
+            "'1.2.3'",
+        ] {
             fs::write(
                 dir.join("chart/Chart.yaml"),
                 format!("appVersion: 1.2.3-dev\nversion: {version}\n"),
