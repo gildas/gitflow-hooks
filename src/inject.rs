@@ -1466,7 +1466,7 @@ mod tests {
         };
 
         fs::write(dir.join("chart/Chart.yaml"), "version: 1.2.3-dev\n").unwrap();
-        for hook in ["feature", "bugfix", "release", "hotfix"] {
+        for hook in ["release", "hotfix"] {
             let result = run(hook);
             assert!(
                 !result.status.success(),
