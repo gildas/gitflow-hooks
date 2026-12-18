@@ -1449,16 +1449,34 @@ mod tests {
     fn finish_hooks_check_chart_release_versions_by_default() {
         let dir = temp_repo("finish-chart-version", &["master"]);
         let hooks = Path::new(env!("CARGO_MANIFEST_DIR")).join("hooks/common");
+        let helm_hooks = temp_hooks("finish-chart-helm-hooks");
+        for file in [
+            "functions.sh",
+            "pre-flow-release-finish",
+            "pre-flow-hotfix-finish",
+        ] {
+            fs::copy(hooks.join(file), helm_hooks.join(file)).unwrap();
+        }
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("hooks/helm/functions-lang.sh"),
+            helm_hooks.join("functions-lang.sh"),
+        )
+        .unwrap();
         fs::create_dir_all(dir.join("chart")).unwrap();
         fs::create_dir_all(dir.join("nested")).unwrap();
         git(&dir, &["config", "gitflow.use-pull-request", "false"]);
 
-        let run = |hook: &str| {
+        let commit = || {
+            git(&dir, &["add", "--all"]);
+            git(&dir, &["commit", "-q", "--allow-empty", "-m", "chart"]);
+        };
+        let run = |hook: &str, branch: &str, helm: bool| {
+            let hooks = if helm { &helm_hooks } else { &hooks };
             Command::new("bash")
                 .arg(hooks.join(format!("pre-flow-{hook}-finish")))
-                .args(["1.2.3", "", "branch"])
+                .args(["1.2.3", "", branch])
                 .current_dir(dir.join("nested"))
-                .env("HOOKS_DIR", &hooks)
+                .env("HOOKS_DIR", hooks)
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 .env("GIT_CONFIG_NOSYSTEM", "1")
                 .output()
@@ -1466,14 +1484,32 @@ mod tests {
         };
 
         fs::write(dir.join("chart/Chart.yaml"), "version: 1.2.3-dev\n").unwrap();
-        for hook in ["feature", "bugfix", "release", "hotfix"] {
-            let result = run(hook);
+        commit();
+        git(&dir, &["branch", "release/invalid"]);
+        fs::write(dir.join("chart/Chart.yaml"), "version: 1.2.3\n").unwrap();
+        commit();
+        for hook in ["release", "hotfix"] {
+            let result = run(hook, "release/invalid", false);
             assert!(
                 !result.status.success(),
-                "{hook}: prerelease accepted by default"
+                "{hook}: prerelease on another branch accepted"
             );
             assert!(String::from_utf8_lossy(&result.stderr).contains("without a suffix"));
         }
+        fs::write(dir.join("chart/Chart.yaml"), "version: 1.2.3-rc\n").unwrap();
+        assert!(
+            run("release", "master", false).status.success(),
+            "uncommitted change affected check"
+        );
+        fs::remove_file(dir.join("chart/Chart.yaml")).unwrap();
+        assert!(
+            run("hotfix", "master", false).status.success(),
+            "deleted working-tree chart affected check"
+        );
+        assert!(
+            !run("release", "missing", false).status.success(),
+            "missing branch accepted"
+        );
 
         for version in ["1.2.3-rc.1", "1.2.3+build", "not-a-version", ""] {
             fs::write(
@@ -1481,23 +1517,121 @@ mod tests {
                 format!("version: {version}\n"),
             )
             .unwrap();
-            assert!(!run("release").status.success(), "accepted {version:?}");
+            commit();
+            assert!(
+                !run("release", "master", false).status.success(),
+                "accepted {version:?}"
+            );
+        }
+        for version in ["01.2.3", "1.02.3", "1.2.03", "00.0.0", "\"1.02.3\""] {
+            fs::write(
+                dir.join("chart/Chart.yaml"),
+                format!("version: {version}\n"),
+            )
+            .unwrap();
+            commit();
+            for hook in ["release", "hotfix"] {
+                let result = run(hook, "master", false);
+                assert!(!result.status.success(), "{hook} accepted {version:?}");
+                assert!(String::from_utf8_lossy(&result.stderr).contains("leading zeroes"));
+            }
         }
         fs::write(dir.join("chart/Chart.yaml"), "appVersion: 1.2.3\n").unwrap();
-        assert!(!run("release").status.success(), "missing version accepted");
-        for version in ["1.2.3", "\"1.2.3\" # release", "'1.2.3'"] {
+        commit();
+        assert!(
+            !run("release", "master", false).status.success(),
+            "missing version accepted"
+        );
+        for version in [
+            "0.0.0",
+            "10.0.10",
+            "1.2.3",
+            "\"1.2.3\" # release",
+            "'1.2.3'",
+        ] {
             fs::write(
                 dir.join("chart/Chart.yaml"),
                 format!("appVersion: 1.2.3-dev\nversion: {version}\n"),
             )
             .unwrap();
-            assert!(run("release").status.success(), "rejected {version:?}");
+            commit();
+            assert!(
+                run("release", "master", false).status.success(),
+                "rejected {version:?}"
+            );
         }
         git(&dir, &["config", "gitflow.path.chart", "other-chart"]);
-        assert!(run("release").status.success(), "absent chart rejected");
+        assert!(
+            run("release", "master", false).status.success(),
+            "absent chart rejected"
+        );
         fs::create_dir_all(dir.join("other-chart")).unwrap();
         fs::write(dir.join("other-chart/Chart.yaml"), "version: 1.0.0-rc\n").unwrap();
-        assert!(!run("release").status.success(), "configured chart ignored");
+        commit();
+        assert!(
+            !run("release", "master", false).status.success(),
+            "configured chart ignored"
+        );
+        git(
+            &dir,
+            &[
+                "config",
+                "gitflow.path.chart",
+                dir.join("other-chart").to_str().unwrap(),
+            ],
+        );
+        assert!(
+            !run("release", "master", false).status.success(),
+            "absolute chart path ignored"
+        );
+
+        git(&dir, &["config", "--unset", "gitflow.path.chart"]);
+        fs::remove_file(dir.join("chart/Chart.yaml")).unwrap();
+        fs::remove_file(dir.join("other-chart/Chart.yaml")).unwrap();
+        fs::write(dir.join("Chart.yaml"), "version: 1.0.0-rc\n").unwrap();
+        commit();
+        assert!(
+            !run("release", "master", true).status.success(),
+            "root Helm chart ignored"
+        );
+        git(&dir, &["branch", "release/root-chart"]);
+        fs::write(dir.join("chart/Chart.yaml"), "version: 1.0.0\n").unwrap();
+        commit();
+        assert!(
+            run("release", "master", true).status.success(),
+            "default chart did not take priority"
+        );
+        fs::remove_file(dir.join("chart/Chart.yaml")).unwrap();
+        fs::remove_file(dir.join("Chart.yaml")).unwrap();
+        fs::create_dir_all(dir.join("charts/myapp")).unwrap();
+        fs::write(dir.join("charts/myapp/Chart.yaml"), "version: 1.0.0-rc\n").unwrap();
+        commit();
+        assert!(
+            !run("hotfix", "master", true).status.success(),
+            "nested Helm chart ignored"
+        );
+        let result = run("release", "release/root-chart", true);
+        assert!(!result.status.success());
+        assert!(
+            String::from_utf8_lossy(&result.stderr)
+                .contains("Chart.yaml on branch release/root-chart")
+        );
+        fs::write(dir.join("custom.yaml"), "version: 1.0.0-rc\n").unwrap();
+        fs::write(dir.join("charts/myapp/Chart.yaml"), "version: 1.0.0\n").unwrap();
+        commit();
+        git(&dir, &["config", "gitflow.path.versionfile", "custom.yaml"]);
+        assert!(
+            !run("release", "master", true).status.success(),
+            "configured Helm version file ignored"
+        );
+        git(
+            &dir,
+            &["config", "gitflow.path.versionfile", "missing.yaml"],
+        );
+        assert!(
+            !run("release", "master", true).status.success(),
+            "missing Helm version file accepted"
+        );
         git(
             &dir,
             &[
@@ -1507,10 +1641,11 @@ mod tests {
             ],
         );
         assert!(
-            run("release").status.success(),
+            run("release", "master", true).status.success(),
             "explicitly disabled check ran"
         );
         fs::remove_dir_all(&dir).unwrap();
+        fs::remove_dir_all(&helm_hooks).unwrap();
     }
 
     fn local_branch_exists(dir: &Path, branch: &str) -> bool {

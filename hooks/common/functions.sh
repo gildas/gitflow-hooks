@@ -352,13 +352,49 @@ function get_chart_version() { # {{{2
 function chart-version-must-follow-simver() { # {{{2
   get_config_bool gitflow.chart-version-must-follow-simver true || return 0
 
-  local chart_dir=$(get_config gitflow.path.chart "$ROOT_DIR/chart")
-  is_absolute_path "$chart_dir" || chart_dir="$ROOT_DIR/$chart_dir"
-  local file="${chart_dir%/}/Chart.yaml"
+  local branch=$1
+  local commit chart_dir file version_file files contents version
+  commit=$(git rev-parse --verify --quiet "refs/heads/${branch}^{commit}") || {
+    error "Failed to find the branch being finished: $branch"
+    return 1
+  }
 
-  [[ -f $file ]] || return 0
-  if ! get_chart_version "$file" >/dev/null; then
-    error "Chart version in $file must be a plain major.minor.patch version without a suffix before finishing"
+  if [[ -f $HOOKS_DIR/functions-lang.sh ]]; then
+    source "$HOOKS_DIR/functions-lang.sh" || { error "Failed to load language functions"; return 1; }
+  fi
+  # Only Helm repositories define find_chart_dir; other languages use their own version files.
+  if declare -F find_chart_dir >/dev/null; then
+    version_file=$(get_config gitflow.path.versionfile "")
+  fi
+  chart_dir=$(get_config gitflow.path.chart "chart")
+  file=${version_file:-${chart_dir%/}/Chart.yaml}
+  files=$(git -C "$ROOT_DIR" -c core.quotepath=false ls-tree -r --name-only --full-tree "$commit" -- ":(literal)$file") || {
+    error "Failed to find $file on branch $branch"
+    return 1
+  }
+  if [[ -z $files && -n $version_file ]]; then
+    error "Configured Helm version file $version_file does not exist on branch $branch"
+    return 1
+  fi
+  if [[ -z $files ]] && declare -F find_chart_dir >/dev/null; then
+    files=$(git -C "$ROOT_DIR" -c core.quotepath=false ls-tree -r --name-only --full-tree "$commit") || {
+      error "Failed to list files on branch $branch"
+      return 1
+    }
+    files=$(printf '%s\n' "$files" |
+      grep -vE '(^|/)(\.[^/]+|vendor|node_modules)/' |
+      awk -F/ '$NF == "Chart.yaml" { print NF "\t" $0 }' |
+      sort -s -n -k1,1 | cut -f2- | head -n 1)
+  fi
+  [[ -n $files ]] || return 0
+  file=$files
+  contents=$(git -C "$ROOT_DIR" show "$commit:$file") || {
+    error "Failed to read $file on branch $branch"
+    return 1
+  }
+  if ! version=$(printf '%s\n' "$contents" | get_chart_version -) ||
+     [[ ! $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+    error "Chart version in $file on branch $branch must be a plain major.minor.patch version without a suffix or leading zeroes before finishing"
     return 1
   fi
   return 0
