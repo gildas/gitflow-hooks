@@ -39,7 +39,7 @@ function update_and_stage_version_file() { # {{{2
   status=$? ; (( status )) && { (exit $status); return $(error "Failed to update ${file##*/}"); }
   git add "$file"
   status=$? ; (( status )) && { (exit $status); return $(error "Failed to stage ${file##*/}"); }
-  success "Updated ${file##*/}"
+  (( VERBOSE )) && success "Updated ${file##*/}"
   rm -f "$file.bak"
   # Update and stage the package.json file as well in case the repository contains a web client
   # This happens when this repository is a Go backend with an embedded web client
@@ -73,13 +73,13 @@ function lint_staged_files() { # {{{2
     status=$?
     [[ -n $patch ]] && rm -f "$patch"
     (( status )) && { (exit $status); return $(error "The golangci-lint tool found issues"); }
-    success "The golangci-lint tool found no issues"
+    (( VERBOSE )) && success "The golangci-lint tool found no issues"
   elif command -v staticcheck &>/dev/null; then
     get_config_bool gitflow.lint-new-issues-only false && warn "staticcheck cannot report only the new issues (gitflow.lint-new-issues-only), it reports all the issues of the staged packages"
     verbose "Running staticcheck on the following packages: ${packages[*]}"
     staticcheck "${packages[@]}"
     status=$? ; (( status )) && { (exit $status); return $(error "The staticcheck tool found issues"); }
-    success "The staticcheck tool found no issues"
+    (( VERBOSE )) && success "The staticcheck tool found no issues"
   else
     warn "neither golangci-lint nor staticcheck found, skipping"
   fi
@@ -125,6 +125,6 @@ function prettify_staged_files() { # {{{2
     fi
   done
   (( stop_processing )) && return $(error "gofmt could not format some files")
-  success "The gofmt tool formatted the files successfully"
+  (( VERBOSE )) && success "The gofmt tool formatted the files successfully"
   return 0
 } # 2}}}

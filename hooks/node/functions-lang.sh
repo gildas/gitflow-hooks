@@ -28,7 +28,7 @@ function update_and_stage_version_file() { # {{{2
   status=$? ; (( status )) && { (exit $status); return $(error "Failed to update ${file##*/}"); }
   git add "$file"
   status=$? ; (( status )) && { (exit $status); return $(error "Failed to stage ${file##*/}"); }
-  success "Updated ${file##*/}"
+  (( VERBOSE )) && success "Updated ${file##*/}"
   rm -f "$file.bak"
   return 0
 } # 2}}}
@@ -62,6 +62,7 @@ function lint_staged_files() { # {{{2
     done
     (cd "$project" && "$eslint" "${project_files[@]}")
     status=$? ; (( status )) && { (exit $status); return $(error "The eslint tool found issues"); }
+    (( VERBOSE )) && success "The eslint tool found no issues"
   done
   return 0
 } # 2}}}
@@ -89,6 +90,6 @@ function prettify_staged_files() { # {{{2
     git add "${project_files[@]}"
     status=$? ; (( status )) && { (exit $status); return $(error "Failed to stage the formatted files"); }
   done
-  success "The prettier tool formatted the files successfully"
+  (( VERBOSE )) && success "The prettier tool formatted the files successfully"
   return 0
 } # 2}}}

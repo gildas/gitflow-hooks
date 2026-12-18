@@ -95,7 +95,7 @@ function lint_staged_files() { # {{{2
     verbose "Running helm lint on $relative_dir"
     helm lint "$chart_dir" >&2
     status=$? ; (( status )) && { (exit $status); return $(error "helm lint found issues"); }
-    success "helm lint found no issues"
+    (( VERBOSE )) && success "helm lint found no issues"
   else
     warn "helm not found, skipping"
   fi

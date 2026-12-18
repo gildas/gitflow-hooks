@@ -136,6 +136,7 @@ By default, the hooks will prevent you from:
 - committing anything that has unresolved merge conflicts
 - committing code that is not linted ([Go](https://go.dev) with [golangci-lint](https://golangci-lint.run) and [staticcheck](https://staticcheck.io), [Node.js](https://nodejs.org) and [Salesforce](https://developer.salesforce.com) LWC/Aura with the project's [ESLint](https://eslint.org), [Rust](https://www.rust-lang.org) with [Clippy](https://doc.rust-lang.org/clippy) when turned on, see [Rust](#rust), [Helm](https://helm.sh) charts with `helm lint` when the chart's files are staged). Missing linters are skipped with a warning.
 - force Pull Request usage
+- finishing a release or a hotfix with a chart version that has a suffix (like 1.2.3-rc, 1.2.3+build)
 
 In case you do not want either of these features, you can turn them off with:
 
@@ -144,6 +145,7 @@ git config --bool gitflow.allow-master-commit true
 git config --bool gitflow.allow-conflict-commit true
 git config --bool gitflow.must-pass-lint false
 git config --bool gitflow.use-pull-request false
+git config --bool gitflow.chart-version-must-follow-simver false
 ```
 
 In Go, the linters check the packages of the staged files as a whole (Go type-checks packages, not single files), so the issues already in the other files of these packages block the commit as well. In a repository with existing lint issues, you can report only the issues on the staged lines:
@@ -183,6 +185,14 @@ git config gitflow.path.chart path/to/chart
 ```
 
 The default location is: `chart/`
+
+The hooks require a chart version without a suffix before finishing a release or a hotfix. To turn this check off:
+
+```bash
+git config --bool gitflow.chart-version-must-follow-simver false
+```
+
+This check reads the committed chart on the branch being finished, not the current working tree. For applications, it checks `Chart.yaml` in `gitflow.path.chart` (default: `chart/`), if present. For Helm repositories, it checks the configured `gitflow.path.versionfile`, or the chart in `gitflow.path.chart`, or the shallowest `Chart.yaml`, in that order. Its `version` must be a plain [`major.minor.patch`](https://simver.org/), without leading zeroes or a prerelease or build suffix; an invalid or missing version also stops the finish. Repositories without a chart are skipped.
 
 In a Helm repository, the chart is the version file, so it is bumped once, like any version file (see [Helm](#helm)).
 
