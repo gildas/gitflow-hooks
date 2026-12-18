@@ -1445,6 +1445,74 @@ mod tests {
         dir
     }
 
+    #[test]
+    fn finish_hooks_check_chart_release_versions_by_default() {
+        let dir = temp_repo("finish-chart-version", &["master"]);
+        let hooks = Path::new(env!("CARGO_MANIFEST_DIR")).join("hooks/common");
+        fs::create_dir_all(dir.join("chart")).unwrap();
+        fs::create_dir_all(dir.join("nested")).unwrap();
+        git(&dir, &["config", "gitflow.use-pull-request", "false"]);
+
+        let run = |hook: &str| {
+            Command::new("bash")
+                .arg(hooks.join(format!("pre-flow-{hook}-finish")))
+                .args(["1.2.3", "", "branch"])
+                .current_dir(dir.join("nested"))
+                .env("HOOKS_DIR", &hooks)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap()
+        };
+
+        fs::write(dir.join("chart/Chart.yaml"), "version: 1.2.3-dev\n").unwrap();
+        for hook in ["feature", "bugfix", "release", "hotfix"] {
+            let result = run(hook);
+            assert!(
+                !result.status.success(),
+                "{hook}: prerelease accepted by default"
+            );
+            assert!(String::from_utf8_lossy(&result.stderr).contains("without a suffix"));
+        }
+
+        for version in ["1.2.3-rc.1", "1.2.3+build", "not-a-version", ""] {
+            fs::write(
+                dir.join("chart/Chart.yaml"),
+                format!("version: {version}\n"),
+            )
+            .unwrap();
+            assert!(!run("release").status.success(), "accepted {version:?}");
+        }
+        fs::write(dir.join("chart/Chart.yaml"), "appVersion: 1.2.3\n").unwrap();
+        assert!(!run("release").status.success(), "missing version accepted");
+        for version in ["1.2.3", "\"1.2.3\" # release", "'1.2.3'"] {
+            fs::write(
+                dir.join("chart/Chart.yaml"),
+                format!("appVersion: 1.2.3-dev\nversion: {version}\n"),
+            )
+            .unwrap();
+            assert!(run("release").status.success(), "rejected {version:?}");
+        }
+        git(&dir, &["config", "gitflow.path.chart", "other-chart"]);
+        assert!(run("release").status.success(), "absent chart rejected");
+        fs::create_dir_all(dir.join("other-chart")).unwrap();
+        fs::write(dir.join("other-chart/Chart.yaml"), "version: 1.0.0-rc\n").unwrap();
+        assert!(!run("release").status.success(), "configured chart ignored");
+        git(
+            &dir,
+            &[
+                "config",
+                "gitflow.chart-version-must-follow-simver",
+                "false",
+            ],
+        );
+        assert!(
+            run("release").status.success(),
+            "explicitly disabled check ran"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     fn local_branch_exists(dir: &Path, branch: &str) -> bool {
         Command::new("git")
             .arg("-C")

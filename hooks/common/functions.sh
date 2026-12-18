@@ -349,6 +349,21 @@ function get_chart_version() { # {{{2
   return 0
 } # 2}}}
 
+function chart-version-must-follow-simver() { # {{{2
+  get_config_bool gitflow.chart-version-must-follow-simver true || return 0
+
+  local chart_dir=$(get_config gitflow.path.chart "$ROOT_DIR/chart")
+  is_absolute_path "$chart_dir" || chart_dir="$ROOT_DIR/$chart_dir"
+  local file="${chart_dir%/}/Chart.yaml"
+
+  [[ -f $file ]] || return 0
+  if ! get_chart_version "$file" >/dev/null; then
+    error "Chart version in $file must be a plain major.minor.patch version without a suffix before finishing"
+    return 1
+  fi
+  return 0
+} # 2}}}
+
 function update_chart_version() { # {{{2
   local file=$1
   local version=$2
